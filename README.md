@@ -8,7 +8,7 @@ Download the APK for the app you want from this repository's releases / APK file
 
 ## Apps
 
-All six apps have custom launcher icons (adaptive icons on Android 8+).
+All seven apps have custom launcher icons (adaptive icons on Android 8+).
 
 - **Binaural Beats** (1.4) — `binaural-beats/` — Generates binaural beats in the delta, theta, alpha, beta, and gamma ranges, with adjustable beat frequency and carrier pitch, waveform and volume controls, and a timer or infinite play. Headphones recommended.
 - **Polaroid Camera** (1.2) — `polaroid-camera/` — A retro instant-print camera: live preview in a Polaroid-style frame, front/back camera, flash modes, retro filters, caption or date, save to gallery and share.
@@ -16,6 +16,7 @@ All six apps have custom launcher icons (adaptive icons on Android 8+).
 - **Step Counter** (1.2) — `step-counter/` — Today's steps, progress toward an adjustable daily goal, estimated distance and calories, last-7-days history, and background counting.
 - **Yoga Fundamentals** (1.0) — `yoga-fundamentals/` — Learn yoga from the ground up: breathing and alignment basics, 14 core poses with animated demonstrations alongside step-by-step written instructions, and a guided 10-minute morning flow. Works offline, no permissions.
 - **Tai Chi Fundamentals** (1.0) — `tai-chi-fundamentals/` — Learn tai chi fundamentals: core principles, basic stances, and 10 core movements with slow animated demonstrations alongside step-by-step written instructions, plus a guided beginner form. Works offline, no permissions.
+- **Subliminal Blaster** (1.0) — `subliminal-blaster/` — Flashes editable affirmations briefly on screen at adjustable speed (16–500 ms) and size, over other apps via a touch-through overlay or fullscreen in-app, with a 10–60 minute or infinite timer. Requires "Display over other apps" permission for background mode. ⚠ Photosensitivity warning: do not use if you have epilepsy or sensitivity to flashing lights.
 
 ## Elder Scrolls Online apps
 
