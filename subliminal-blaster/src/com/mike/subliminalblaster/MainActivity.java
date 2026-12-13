@@ -48,8 +48,11 @@ public class MainActivity extends Activity {
     private TextView previewText;
     private LinearLayout affList;
     private Button startBtn;
+    private Button stopBtn;
     private Button pauseBtn;
+    private Button overlayBtn;
     private final List<Button> timerButtons = new ArrayList<>();
+    private final List<Button> modeButtons = new ArrayList<>();
     private final List<Button> colorButtons = new ArrayList<>();
     private final List<Button> positionButtons = new ArrayList<>();
     private final Handler poller = new Handler(Looper.getMainLooper());
@@ -91,78 +94,102 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         timerButtons.clear();
+        modeButtons.clear();
         colorButtons.clear();
         positionButtons.clear();
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(16), dp(16), dp(32));
+        root.setPadding(dp(16), dp(12), dp(16), dp(32));
         scroll.addView(root);
 
-        TextView title = text("Subliminal Blaster", 28, GOLD, true);
-        root.addView(title);
-        root.addView(text("Flashes your affirmations briefly on screen — over other apps, "
-                + "or fullscreen here. Version 1.0", 14, MUTED, false));
-
-        LinearLayout topRow = row();
+        LinearLayout titleRow = row();
+        TextView title = text("Subliminal Blaster", 26, GOLD, true);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        titleRow.addView(title);
         Button helpBtn = button("Help");
         helpBtn.setOnClickListener(v -> showHelp());
         Button warnBtn = button("Safety");
         warnBtn.setOnClickListener(v -> showWarning(false));
-        topRow.addView(helpBtn);
-        topRow.addView(warnBtn);
-        root.addView(topRow);
+        titleRow.addView(helpBtn);
+        titleRow.addView(warnBtn);
+        root.addView(titleRow);
+        root.addView(text("Version 1.1 — flashes your affirmations briefly on screen.",
+                13, MUTED, false));
 
-        // Session card
-        LinearLayout session = card(root, "Session");
-        statusText = text("Not running", 16, CREAM, true);
+        // Start-here card: status, big START/STOP, timer (incl. Infinite), and mode
+        // are all at the top, visible without scrolling.
+        LinearLayout session = card(root, "Start here");
+        statusText = text("■ Stopped", 20, CREAM, true);
+        statusText.setGravity(Gravity.CENTER);
         session.addView(statusText);
-        overlayStatus = text("", 14, MUTED, false);
-        session.addView(overlayStatus);
-        Button overlayBtn = button("Allow display over other apps");
-        overlayBtn.setOnClickListener(v -> openOverlaySettings());
-        session.addView(overlayBtn);
-
-        session.addView(text("Timer", 14, MUTED, true));
-        LinearLayout timerRow = row();
-        int[] timers = {10, 20, 30, 40, 50, 60, 0};
-        for (int t : timers) {
-            Button b = button(t == 0 ? "∞" : t + "m");
-            final int val = t;
-            b.setOnClickListener(v -> { s.timerMinutes = val; save(); refreshSelectors(); });
-            timerButtons.add(b);
-            timerRow.addView(b);
-        }
-        session.addView(timerRow);
 
         LinearLayout controls = row();
-        startBtn = button("▶ Start over other apps");
-        startBtn.setOnClickListener(v -> startBackground());
-        pauseBtn = button("Pause");
-        pauseBtn.setOnClickListener(v -> togglePause());
-        Button stopBtn = button("Stop");
+        startBtn = bigButton("▶ START", "#2E7D32");
+        startBtn.setOnClickListener(v -> startSelectedMode());
+        stopBtn = bigButton("■ STOP", "#B71C1C");
         stopBtn.setOnClickListener(v -> sendService(FlashService.ACTION_STOP));
         controls.addView(startBtn);
-        controls.addView(pauseBtn);
         controls.addView(stopBtn);
         session.addView(controls);
 
-        Button fullBtn = button("Fullscreen mode (no overlay needed)");
-        fullBtn.setOnClickListener(v -> {
-            if (FlashService.running) {
-                Toast.makeText(this, "Background session is running — stop it first.",
-                        Toast.LENGTH_SHORT).show();
-                return;
+        pauseBtn = bigButton("❚❚ Pause", "#6A3FB5");
+        pauseBtn.setTextSize(18);
+        LinearLayout.LayoutParams pauseLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+        pauseLp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        pauseBtn.setLayoutParams(pauseLp);
+        pauseBtn.setOnClickListener(v -> togglePause());
+        session.addView(pauseBtn);
+
+        session.addView(text("How long?", 15, MUTED, true));
+        int[] timers = {10, 20, 30, 40, 50, 60, 0};
+        LinearLayout timerRow1 = row();
+        LinearLayout timerRow2 = row();
+        for (int k = 0; k < timers.length; k++) {
+            int t = timers[k];
+            Button b = chipButton(t == 0 ? "∞ Infinite" : t + " min");
+            final int val = t;
+            b.setOnClickListener(v -> { s.timerMinutes = val; save(); refreshSelectors(); });
+            timerButtons.add(b);
+            if (k < 4) {
+                timerRow1.addView(b);
+            } else {
+                if (t == 0) {
+                    // Infinite spans the leftover width so it can't be missed.
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            0, dp(52), 2f);
+                    lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                    b.setLayoutParams(lp);
+                }
+                timerRow2.addView(b);
             }
-            if (Prefs.enabledTexts(this).isEmpty()) {
-                Toast.makeText(this, "Enable at least one affirmation first.",
-                        Toast.LENGTH_SHORT).show();
-                return;
-            }
-            startActivity(new Intent(this, FullscreenActivity.class));
-        });
-        session.addView(fullBtn);
+        }
+        session.addView(timerRow1);
+        session.addView(timerRow2);
+
+        session.addView(text("Where?", 15, MUTED, true));
+        LinearLayout modeRow = row();
+        String[] modes = {"Over other apps", "Fullscreen"};
+        for (int k = 0; k < modes.length; k++) {
+            Button b = chipButton(modes[k]);
+            b.setTextSize(16);
+            final int val = k;
+            b.setOnClickListener(v -> {
+                s.mode = val; save(); refreshSelectors(); refreshOverlayStatus();
+            });
+            modeButtons.add(b);
+            modeRow.addView(b);
+        }
+        session.addView(modeRow);
+
+        overlayStatus = text("", 13, MUTED, false);
+        session.addView(overlayStatus);
+        overlayBtn = button("Allow display over other apps");
+        overlayBtn.setOnClickListener(v -> openOverlaySettings());
+        session.addView(overlayBtn);
 
         // Preview card
         LinearLayout preview = card(root, "Preview");
@@ -306,7 +333,10 @@ public class MainActivity extends Activity {
     private void refreshSelectors() {
         int[] timers = {10, 20, 30, 40, 50, 60, 0};
         for (int i = 0; i < timerButtons.size() && i < timers.length; i++) {
-            markSelected(timerButtons.get(i), timers[i] == s.timerMinutes);
+            styleChip(timerButtons.get(i), timers[i] == s.timerMinutes);
+        }
+        for (int i = 0; i < modeButtons.size(); i++) {
+            styleChip(modeButtons.get(i), i == s.mode);
         }
         for (int i = 0; i < colorButtons.size(); i++) {
             markSelected(colorButtons.get(i), i == s.colorIndex);
@@ -523,6 +553,26 @@ public class MainActivity extends Activity {
 
     // ---------- Session control ----------
 
+    /** The big START button: begins flashing in whichever mode is selected. */
+    private void startSelectedMode() {
+        if (s.mode == 1) startFullscreen();
+        else startBackground();
+    }
+
+    private void startFullscreen() {
+        if (FlashService.running) {
+            Toast.makeText(this, "Background session is running — tap STOP first.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (Prefs.enabledTexts(this).isEmpty()) {
+            Toast.makeText(this, "Enable at least one affirmation first.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        startActivity(new Intent(this, FullscreenActivity.class));
+    }
+
     private void startBackground() {
         if (Prefs.enabledTexts(this).isEmpty()) {
             Toast.makeText(this, "Enable at least one affirmation first.", Toast.LENGTH_SHORT).show();
@@ -534,7 +584,7 @@ public class MainActivity extends Activity {
                     .setMessage("To flash affirmations while you use other apps, Android needs "
                             + "your permission to display over other apps.\n\n"
                             + "Tap \"Open settings\", find Subliminal Blaster, and turn on "
-                            + "\"Allow display over other apps\". Then come back and tap Start.\n\n"
+                            + "\"Allow display over other apps\". Then come back and tap the big START button.\n\n"
                             + "The flashes never block your touches — you can keep using your "
                             + "phone normally, and stop any time from the notification.")
                     .setPositiveButton("Open settings", (d, w) -> openOverlaySettings())
@@ -548,7 +598,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
         }
         sendService(FlashService.ACTION_START);
-        Toast.makeText(this, "Flashing over other apps. Pause or stop from the notification.",
+        Toast.makeText(this, "Running — flashing over other apps. Tap STOP here or in the notification to end.",
                 Toast.LENGTH_LONG).show();
     }
 
@@ -586,23 +636,54 @@ public class MainActivity extends Activity {
     private void refreshOverlayStatus() {
         if (overlayStatus == null) return;
         boolean allowed = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this);
-        overlayStatus.setText(allowed
-                ? "✓ Display over other apps: allowed"
-                : "Display over other apps: not allowed yet (needed for background flashing)");
-        overlayStatus.setTextColor(allowed ? Color.parseColor("#81C784") : GOLD);
+        if (s.mode == 1) {
+            overlayStatus.setText("Fullscreen flashes inside this app — no extra permission needed.");
+            overlayStatus.setTextColor(MUTED);
+        } else if (allowed) {
+            overlayStatus.setText("✓ Display over other apps: allowed — START will flash over other apps.");
+            overlayStatus.setTextColor(Color.parseColor("#81C784"));
+        } else {
+            overlayStatus.setText("Display over other apps: not allowed yet. "
+                    + "Tap START and the app will guide you, or allow it now:");
+            overlayStatus.setTextColor(GOLD);
+        }
+        if (overlayBtn != null) {
+            overlayBtn.setVisibility(s.mode == 0 && !allowed ? View.VISIBLE : View.GONE);
+        }
     }
 
     private void refreshStatus() {
         if (statusText == null) return;
-        if (FlashService.running) {
-            statusText.setText((FlashService.paused ? "Paused" : "Flashing over other apps")
-                    + "  •  " + FlashEngine.formatRemaining(FlashService.remainingMs)
-                    + "  •  " + FlashService.flashes + " flashed");
-            pauseBtn.setText(FlashService.paused ? "Resume" : "Pause");
+        boolean running = FlashService.running;
+        if (running) {
+            String left = FlashService.remainingMs < 0
+                    ? "infinite"
+                    : FlashEngine.formatRemaining(FlashService.remainingMs) + " left";
+            statusText.setText((FlashService.paused ? "❚❚ Paused — " : "▶ Running — ")
+                    + left + "  •  " + FlashService.flashes + " flashed");
+            statusText.setTextColor(FlashService.paused ? GOLD : Color.parseColor("#81C784"));
         } else {
-            statusText.setText("Not running");
-            pauseBtn.setText("Pause");
+            statusText.setText("■ Stopped");
+            statusText.setTextColor(CREAM);
         }
+        // START only when stopped; STOP and Pause only while running.
+        // Dimmed = not available right now, so the live control is obvious.
+        if (startBtn != null) {
+            startBtn.setEnabled(!running);
+            startBtn.setAlpha(running ? 0.35f : 1f);
+        }
+        if (stopBtn != null) {
+            stopBtn.setEnabled(running);
+            stopBtn.setAlpha(running ? 1f : 0.35f);
+        }
+        if (pauseBtn != null) {
+            pauseBtn.setEnabled(running);
+            pauseBtn.setAlpha(running ? 1f : 0.35f);
+            pauseBtn.setText(FlashService.paused ? "▶ Resume" : "❚❚ Pause");
+        }
+        // Timer and mode apply to the next session, so lock them while one runs.
+        for (Button b : timerButtons) { b.setEnabled(!running); b.setAlpha(running ? 0.5f : 1f); }
+        for (Button b : modeButtons) { b.setEnabled(!running); b.setAlpha(running ? 0.5f : 1f); }
     }
 
     // ---------- Dialogs ----------
@@ -628,20 +709,29 @@ public class MainActivity extends Activity {
 
     private void showHelp() {
         String msg = "How to use\n\n"
-                + "1. Tick the affirmations you want to flash, or tap ＋ Add to write your own. "
-                + "Tap any line to edit it.\n"
-                + "2. Set the flash duration (33–100 ms is the classic subliminal range), "
-                + "the gap between flashes, text size, color, and position. Use the preview "
-                + "to check how it looks.\n"
-                + "3. Pick a timer — 10 minutes up to an hour, or ∞ for infinite.\n"
-                + "4. Tap \"Start over other apps\". The first time, Android will ask you to allow "
-                + "\"Display over other apps\" — that's what lets the flashes appear while you use "
-                + "other apps. The flashes never block your touches.\n"
-                + "5. Pause or stop any time from the notification, or come back here.\n\n"
-                + "No overlay permission? Use \"Fullscreen mode\" to flash inside this app instead.\n\n"
+                + "Everything you need to start is at the top of the main screen.\n\n"
+                + "1. Under \"How long?\", tap a timer: 10, 20, 30, 40, 50, or 60 minutes — "
+                + "or tap \"∞ Infinite\" to keep flashing until you stop it. "
+                + "The selected timer is highlighted in gold.\n"
+                + "2. Under \"Where?\", tap \"Over other apps\" to flash while you use other "
+                + "apps, or \"Fullscreen\" to flash inside this app.\n"
+                + "3. Tap the big green ▶ START button. The status at the top shows "
+                + "\"Running\" with the time left (or \"infinite\").\n"
+                + "4. Tap ❚❚ Pause to pause and ▶ Resume to carry on. Tap the big red "
+                + "■ STOP button to end the session. You can also pause or stop from the "
+                + "notification while flashing over other apps.\n\n"
+                + "The first time you start \"Over other apps\", Android will ask you to allow "
+                + "\"Display over other apps\" — that's what lets the flashes appear while you "
+                + "use other apps. The flashes never block your touches. Fullscreen needs no "
+                + "extra permission.\n\n"
+                + "Your affirmations and flash settings are below the start controls — scroll "
+                + "down to tick the affirmations you want, tap ＋ Add to write your own, tap any "
+                + "line to edit it, and set flash duration (33–100 ms is the classic subliminal "
+                + "range), gap, text size, color, and position. Use the preview to check how "
+                + "it looks.\n\n"
                 + "Safety: if you have epilepsy or sensitivity to flashing lights, do not use this "
                 + "app. Stop if you feel unwell. Only the text flashes, never the whole screen.\n\n"
-                + "Subliminal Blaster 1.0 is donationware: free to use. If it helps you and you'd "
+                + "Subliminal Blaster 1.1 is donationware: free to use. If it helps you and you'd "
                 + "like to support it, donations are welcome. Questions, help, or donations: "
                 + "hutch2k@gmail.com";
         new AlertDialog.Builder(this)
@@ -686,6 +776,47 @@ public class MainActivity extends Activity {
         lp.setMargins(dp(3), dp(3), dp(3), dp(3));
         b.setLayoutParams(lp);
         return b;
+    }
+
+    /** Large, unmissable action button (START / STOP / Pause), half the row each. */
+    private Button bigButton(String t, String bgHex) {
+        Button b = new Button(this);
+        b.setText(t);
+        b.setAllCaps(false);
+        b.setTextSize(22);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(Color.WHITE);
+        b.setBackground(roundedBg(Color.parseColor(bgHex), 16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(72), 1f);
+        lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    /** Tappable selector chip (timer lengths, mode), equal share of its row. */
+    private Button chipButton(String t) {
+        Button b = new Button(this);
+        b.setText(t);
+        b.setAllCaps(false);
+        b.setTextSize(16);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private GradientDrawable roundedBg(int color, int radiusDp) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(radiusDp));
+        return bg;
+    }
+
+    /** Selected chip = gold with dark text; unselected = deep purple with cream text. */
+    private void styleChip(Button b, boolean selected) {
+        b.setBackground(roundedBg(selected ? GOLD : Color.parseColor("#3A2160"), 12));
+        b.setTextColor(selected ? Color.parseColor("#1A0B2E") : CREAM);
     }
 
     private Button smallButton(String t) {

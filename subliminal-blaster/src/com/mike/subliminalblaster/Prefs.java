@@ -36,6 +36,7 @@ public class Prefs {
         public boolean pill = true;
         public boolean shuffle = false;
         public int timerMinutes = 20;     // 0 = infinite, else 10..60
+        public int mode = 0;              // 0 = over other apps, 1 = fullscreen
         public boolean vibrateOnFinish = true;
     }
 
@@ -78,6 +79,7 @@ public class Prefs {
         s.pill = p.getBoolean("pill", s.pill);
         s.shuffle = p.getBoolean("shuffle", s.shuffle);
         s.timerMinutes = p.getInt("timerMinutes", s.timerMinutes);
+        s.mode = clamp(p.getInt("mode", s.mode), 0, 1);
         s.vibrateOnFinish = p.getBoolean("vibrateOnFinish", s.vibrateOnFinish);
         return s;
     }
@@ -93,6 +95,7 @@ public class Prefs {
                 .putBoolean("pill", s.pill)
                 .putBoolean("shuffle", s.shuffle)
                 .putInt("timerMinutes", s.timerMinutes)
+                .putInt("mode", s.mode)
                 .putBoolean("vibrateOnFinish", s.vibrateOnFinish)
                 .apply();
     }

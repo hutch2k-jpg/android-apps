@@ -16,7 +16,7 @@ All seven apps have custom launcher icons (adaptive icons on Android 8+).
 - **Step Counter** (1.2) — `step-counter/` — Today's steps, progress toward an adjustable daily goal, estimated distance and calories, last-7-days history, and background counting.
 - **Yoga Fundamentals** (1.0) — `yoga-fundamentals/` — Learn yoga from the ground up: breathing and alignment basics, 14 core poses with animated demonstrations alongside step-by-step written instructions, and a guided 10-minute morning flow. Works offline, no permissions.
 - **Tai Chi Fundamentals** (1.0) — `tai-chi-fundamentals/` — Learn tai chi fundamentals: core principles, basic stances, and 10 core movements with slow animated demonstrations alongside step-by-step written instructions, plus a guided beginner form. Works offline, no permissions.
-- **Subliminal Blaster** (1.0) — `subliminal-blaster/` — Flashes editable affirmations briefly on screen at adjustable speed (16–500 ms) and size, over other apps via a touch-through overlay or fullscreen in-app, with a 10–60 minute or infinite timer. Requires "Display over other apps" permission for background mode. ⚠ Photosensitivity warning: do not use if you have epilepsy or sensitivity to flashing lights.
+- **Subliminal Blaster** (1.1) — `subliminal-blaster/` — Flashes editable affirmations briefly on screen at adjustable speed (16–500 ms) and size, over other apps via a touch-through overlay or fullscreen in-app, with big START/STOP controls and a 10–60 minute or ∞ Infinite timer at the top of the main screen. Requires "Display over other apps" permission for background mode. ⚠ Photosensitivity warning: do not use if you have epilepsy or sensitivity to flashing lights.
 
 ## Elder Scrolls Online apps
 
