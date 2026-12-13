@@ -66,7 +66,7 @@ import java.util.concurrent.TimeUnit;
 public class MainActivity extends Activity {
 
     private static final String HELP_EMAIL = "hutch2k@gmail.com";
-    private static final String APP_VERSION = "Push to Talk 1.2";
+    private static final String APP_VERSION = "Push to Talk 1.3";
     private static final int REQ_RECORD = 42;
     private static final int REQ_NOTIFICATIONS = 43;
     private static final int SAMPLE_RATE = 16000;

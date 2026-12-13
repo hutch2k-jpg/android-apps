@@ -3,7 +3,7 @@
 Internet walkie-talkie: hold the big button to talk, release to listen.
 Everyone connected to the same channel code hears each other.
 
-- Package: `com.mike.pushtotalk`, version 1.2 (versionCode 3)
+- Package: `com.mike.pushtotalk`, version 1.3 (versionCode 4)
 - minSdk 23 (Android 6.0), targetSdk 34
 - No account and no server of ours: audio goes through a public MQTT
   broker (`broker.emqx.io:1883`, fallback `test.mosquitto.org:1883`)
@@ -121,3 +121,5 @@ pipeline, reusing the JDK 17 + Android SDK 34 toolchain in
 `../binaural-beats-android/tools/`. Output:
 `../your_files/push-to-talk/PushToTalk.apk` (debug-signed, for
 sideloading on your own phone, not Play Store distribution).
+
+New custom launcher icon (walkie-talkie), including an adaptive icon for Android 8+.

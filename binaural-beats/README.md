@@ -58,3 +58,5 @@ then verifies it with `apksigner verify` and `aapt2 dump badging`.
 
 Source: `src/com/mike/binauralbeats/MainActivity.java`,
 manifest: `AndroidManifest.xml`, resources: `res/`.
+
+Version 1.4 (versionCode 5). New custom launcher icon (head silhouette with sound waves), including an adaptive icon for Android 8+.

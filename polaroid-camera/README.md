@@ -3,7 +3,7 @@
 A retro Polaroid-style camera app for Mike. Native Java, no external
 dependencies, no HTML/WebView.
 
-- Package: `com.mike.polaroidcamera`, version 1.1 (versionCode 2)
+- Package: `com.mike.polaroidcamera`, version 1.2 (versionCode 3)
 - minSdk 23 (Android 6.0), targetSdk 34, portrait only
 - APK: `~/workspace/your_files/polaroid-camera/PolaroidCamera.apk`
   (debug-signed for sideloading, not Play Store)
@@ -49,3 +49,5 @@ Built and verified (signing + package inspection) in the VM; no physical
 device/emulator was available. Camera preview/capture/save behavior needs
 confirmation on Mike's phone. If something fails, note the exact on-screen
 status message.
+
+New custom launcher icon (instant camera), including an adaptive icon for Android 8+.

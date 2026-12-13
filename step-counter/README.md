@@ -1,6 +1,6 @@
 # Step Counter (native Android)
 
-Version 1.1 (versionCode 2), package `com.mike.stepcounter`, minSdk 23, targetSdk 34.
+Version 1.2 (versionCode 3), package `com.mike.stepcounter`, minSdk 23, targetSdk 34.
 Java, no external dependencies. Debug-signed APK for sideloading.
 
 ## Help / donationware
@@ -55,3 +55,5 @@ reusing the JDK 17 + Android SDK 34 toolchain in
 If steps don't count, report: the exact status/diagnostics text (sensor
 present/name/vendor, permission state, raw cumulative value, baseline, last
 sensor event time), and the Walk test result (counted vs 20).
+
+New custom launcher icon (footprints in an activity ring), including an adaptive icon for Android 8+.

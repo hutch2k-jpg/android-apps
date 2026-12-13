@@ -401,7 +401,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     // ---------- help / donationware ----------
     private void showHelp() {
         String message =
-                "Step Counter 1.1\n\n"
+                "Step Counter 1.2\n\n"
                 + "How to use\n"
                 + "• Allow the Physical activity permission when asked — "
                 + "on Android 10 and later the step sensor will not report "
@@ -424,7 +424,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                 + "and you'd like to support it, donations are welcome. "
                 + "Get in touch at hutch2k@gmail.com";
         new AlertDialog.Builder(this)
-                .setTitle("Help — Step Counter 1.1")
+                .setTitle("Help — Step Counter 1.2")
                 .setMessage(message)
                 .setPositiveButton("Email hutch2k@gmail.com",
                         (d, w) -> openHelpEmail())

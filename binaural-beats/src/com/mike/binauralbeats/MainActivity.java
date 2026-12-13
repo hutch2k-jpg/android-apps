@@ -340,7 +340,7 @@ public class MainActivity extends Activity {
 
     private void showHelp() {
         String helpText =
-                "Binaural Beats 1.3\n\n"
+                "Binaural Beats 1.4\n\n"
                 + "How to use\n"
                 + "\u2022 Headphones are recommended: a slightly different tone plays in each ear, and the difference is the beat you perceive.\n"
                 + "\u2022 Pick a band \u2014 Delta, Theta, Alpha, Beta or Gamma \u2014 or fine-tune with the beat frequency slider.\n"
@@ -373,7 +373,7 @@ public class MainActivity extends Activity {
         scroll.addView(content);
 
         new AlertDialog.Builder(this)
-                .setTitle("Help \u2014 Binaural Beats 1.3")
+                .setTitle("Help \u2014 Binaural Beats 1.4")
                 .setView(scroll)
                 .setPositiveButton("Close", null)
                 .show();

@@ -75,7 +75,7 @@ public class MainActivity extends Activity {
     private static final int REQ_CAMERA = 101;
     private static final int REQ_STORAGE = 102;
     private static final String HELP_EMAIL = "hutch2k@gmail.com";
-    private static final String APP_VERSION_LABEL = "Polaroid Camera 1.1";
+    private static final String APP_VERSION_LABEL = "Polaroid Camera 1.2";
     private static final String[] FILTERS = {
             "Classic Polaroid", "Faded 70s", "Sepia", "Black & White", "Vivid Retro", "Original"
     };

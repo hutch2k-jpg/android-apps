@@ -8,10 +8,12 @@ Download the APK for the app you want from this repository's releases / APK file
 
 ## Apps
 
-- **Binaural Beats** (1.3) — `binaural-beats/` — Generates binaural beats in the delta, theta, alpha, beta, and gamma ranges, with adjustable beat frequency and carrier pitch, waveform and volume controls, and a timer or infinite play. Headphones recommended.
-- **Polaroid Camera** (1.1) — `polaroid-camera/` — A retro instant-print camera: live preview in a Polaroid-style frame, front/back camera, flash modes, retro filters, caption or date, save to gallery and share.
-- **Push to Talk** (1.2) — `push-to-talk/` — Internet walkie-talkie with party chats: create a party, share its invite code, and hold the button to talk to everyone in the party. Background mode keeps you connected and able to hear the party with the app closed or screen off. Treat the party code like a password; audio is not end-to-end encrypted.
-- **Step Counter** (1.1) — `step-counter/` — Today's steps, progress toward an adjustable daily goal, estimated distance and calories, last-7-days history, and background counting.
+All four apps have custom launcher icons (adaptive icons on Android 8+).
+
+- **Binaural Beats** (1.4) — `binaural-beats/` — Generates binaural beats in the delta, theta, alpha, beta, and gamma ranges, with adjustable beat frequency and carrier pitch, waveform and volume controls, and a timer or infinite play. Headphones recommended.
+- **Polaroid Camera** (1.2) — `polaroid-camera/` — A retro instant-print camera: live preview in a Polaroid-style frame, front/back camera, flash modes, retro filters, caption or date, save to gallery and share.
+- **Push to Talk** (1.3) — `push-to-talk/` — Internet walkie-talkie with party chats: create a party, share its invite code, and hold the button to talk to everyone in the party. Background mode keeps you connected and able to hear the party with the app closed or screen off. Treat the party code like a password; audio is not end-to-end encrypted.
+- **Step Counter** (1.2) — `step-counter/` — Today's steps, progress toward an adjustable daily goal, estimated distance and calories, last-7-days history, and background counting.
 
 ## Elder Scrolls Online apps
 
