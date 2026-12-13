@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -116,7 +117,7 @@ public class MainActivity extends Activity {
         titleRow.addView(helpBtn);
         titleRow.addView(warnBtn);
         root.addView(titleRow);
-        root.addView(text("Version 1.1 — flashes your affirmations briefly on screen.",
+        root.addView(text("Version 1.2 — flashes your affirmations briefly on screen.",
                 13, MUTED, false));
 
         // Start-here card: status, big START/STOP, timer (incl. Infinite), and mode
@@ -269,8 +270,8 @@ public class MainActivity extends Activity {
 
         // Affirmations card
         LinearLayout aff = card(root, "Affirmations");
-        aff.addView(text("Tick the ones to flash. Tap a line to edit it. "
-                + "Use ↑ ↓ to reorder.", 12, MUTED, false));
+        aff.addView(text("Tick the ones to flash. Tap an affirmation or its Edit "
+                + "button to change it. Use ↑ ↓ to reorder.", 13, MUTED, false));
         affList = new LinearLayout(this);
         affList.setOrientation(LinearLayout.VERTICAL);
         aff.addView(affList);
@@ -307,6 +308,9 @@ public class MainActivity extends Activity {
         TextView tv = text(label + ": " + fmt.fmt(value), 15, CREAM, false);
         parent.addView(tv);
         SeekBar bar = new SeekBar(this);
+        bar.setProgressTintList(ColorStateList.valueOf(GOLD));
+        bar.setThumbTintList(ColorStateList.valueOf(GOLD));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#5E35B1")));
         bar.setMax(max - min);
         bar.setProgress(value - min);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -324,7 +328,9 @@ public class MainActivity extends Activity {
     private CheckBox check(String label, boolean value, BoolSet setter) {
         CheckBox cb = new CheckBox(this);
         cb.setText(label);
+        cb.setTextSize(15);
         cb.setTextColor(CREAM);
+        cb.setButtonTintList(ColorStateList.valueOf(GOLD));
         cb.setChecked(value);
         cb.setOnCheckedChangeListener((v, checked) -> setter.set(checked));
         return cb;
@@ -418,34 +424,69 @@ public class MainActivity extends Activity {
         for (int i = 0; i < affirmations.size(); i++) {
             final int idx = i;
             Prefs.Aff a = affirmations.get(i);
-            LinearLayout rowL = row();
+
+            // One compact block per affirmation: the text gets almost the full
+            // card width on its own line (checkbox beside it), with the action
+            // buttons on a second line. Explicit white-on-purple colors so the
+            // words are readable whatever the phone theme does.
+            LinearLayout block = new LinearLayout(this);
+            block.setOrientation(LinearLayout.VERTICAL);
+            GradientDrawable rowBg = new GradientDrawable();
+            rowBg.setColor(Color.parseColor("#341A5E"));
+            rowBg.setCornerRadius(dp(10));
+            block.setBackground(rowBg);
+            block.setPadding(dp(8), dp(6), dp(8), dp(6));
+            LinearLayout.LayoutParams blockLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            blockLp.setMargins(0, dp(4), 0, dp(4));
+            block.setLayoutParams(blockLp);
+
+            LinearLayout topRow = row();
             CheckBox cb = new CheckBox(this);
             cb.setChecked(a.enabled);
+            cb.setButtonTintList(ColorStateList.valueOf(GOLD));
             cb.setOnCheckedChangeListener((v, checked) -> {
                 affirmations.get(idx).enabled = checked;
                 saveAffirmations();
+                rebuildAffirmationList();
             });
-            rowL.addView(cb);
-            TextView tv = text(a.text, 16, a.enabled ? CREAM : MUTED, false);
-            tv.setLayoutParams(new LinearLayout.LayoutParams(0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            tv.setPadding(dp(4), dp(10), dp(4), dp(10));
+            topRow.addView(cb);
+
+            TextView tv = new TextView(this);
+            tv.setText(a.text);
+            tv.setTextSize(17);
+            tv.setTextColor(a.enabled ? Color.WHITE : Color.parseColor("#C5B3E6"));
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+            tv.setPadding(dp(2), dp(6), dp(2), dp(6));
+            LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            tv.setLayoutParams(tvLp);
             tv.setOnClickListener(v -> editAffirmation(idx));
-            rowL.addView(tv);
+            topRow.addView(tv);
+            block.addView(topRow);
+
+            LinearLayout btnRow = row();
+            btnRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            Button edit = smallButton("✎ Edit");
+            edit.setOnClickListener(v -> editAffirmation(idx));
             Button up = smallButton("↑");
             up.setOnClickListener(v -> move(idx, -1));
             Button down = smallButton("↓");
             down.setOnClickListener(v -> move(idx, 1));
-            Button del = smallButton("✕");
+            Button del = smallButton("✕ Delete");
             del.setOnClickListener(v -> {
                 affirmations.remove(idx);
                 saveAffirmations();
                 rebuildAffirmationList();
             });
-            rowL.addView(up);
-            rowL.addView(down);
-            rowL.addView(del);
-            affList.addView(rowL);
+            btnRow.addView(edit);
+            btnRow.addView(up);
+            btnRow.addView(down);
+            btnRow.addView(del);
+            block.addView(btnRow);
+
+            affList.addView(block);
         }
     }
 
@@ -459,8 +500,32 @@ public class MainActivity extends Activity {
         rebuildAffirmationList();
     }
 
-    private void editAffirmation(int idx) {
+    /** Edit field with explicit dark-on-cream colors, readable in any theme. */
+    private EditText styledInput() {
         EditText input = new EditText(this);
+        input.setTextSize(18);
+        input.setTextColor(Color.parseColor("#1A0B2E"));
+        input.setHintTextColor(Color.parseColor("#6D5A8A"));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#FFF3E0"));
+        bg.setCornerRadius(dp(10));
+        input.setBackground(bg);
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        return input;
+    }
+
+    private FrameLayout inputFrame(EditText input) {
+        FrameLayout frame = new FrameLayout(this);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(20), dp(8), dp(20), dp(4));
+        frame.addView(input, lp);
+        return frame;
+    }
+
+    private void editAffirmation(int idx) {
+        EditText input = styledInput();
         input.setHint("Type your affirmation");
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         if (idx >= 0) {
@@ -469,7 +534,7 @@ public class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this)
                 .setTitle(idx >= 0 ? "Edit affirmation" : "Add affirmation")
-                .setView(input)
+                .setView(inputFrame(input))
                 .setPositiveButton("Save", (d, w) -> {
                     String t = input.getText().toString().trim();
                     if (t.isEmpty()) return;
@@ -495,7 +560,7 @@ public class MainActivity extends Activity {
     }
 
     private void importAffirmations() {
-        EditText input = new EditText(this);
+        EditText input = styledInput();
         input.setHint("One affirmation per line");
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setMinLines(5);
@@ -508,7 +573,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("Paste affirmations")
                 .setMessage("One per line. Add them to your list, or replace the list entirely.")
-                .setView(input)
+                .setView(inputFrame(input))
                 .setPositiveButton("Add", (d, w) -> applyImport(input.getText().toString(), false))
                 .setNeutralButton("Replace all", (d, w) -> applyImport(input.getText().toString(), true))
                 .setNegativeButton("Cancel", null)
@@ -731,7 +796,7 @@ public class MainActivity extends Activity {
                 + "it looks.\n\n"
                 + "Safety: if you have epilepsy or sensitivity to flashing lights, do not use this "
                 + "app. Stop if you feel unwell. Only the text flashes, never the whole screen.\n\n"
-                + "Subliminal Blaster 1.1 is donationware: free to use. If it helps you and you'd "
+                + "Subliminal Blaster 1.2 is donationware: free to use. If it helps you and you'd "
                 + "like to support it, donations are welcome. Questions, help, or donations: "
                 + "hutch2k@gmail.com";
         new AlertDialog.Builder(this)
@@ -800,6 +865,8 @@ public class MainActivity extends Activity {
         b.setAllCaps(false);
         b.setTextSize(16);
         b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(CREAM);
+        b.setBackground(roundedBg(Color.parseColor("#3A2160"), 12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
         lp.setMargins(dp(3), dp(3), dp(3), dp(3));
         b.setLayoutParams(lp);
@@ -821,8 +888,16 @@ public class MainActivity extends Activity {
 
     private Button smallButton(String t) {
         Button b = button(t);
-        b.setMinWidth(dp(40));
-        b.setPadding(dp(6), dp(2), dp(6), dp(2));
+        b.setTextSize(14);
+        b.setTextColor(CREAM);
+        b.setBackground(roundedBg(Color.parseColor("#4A2A7A"), 8));
+        b.setMinWidth(dp(44));
+        b.setMinimumHeight(dp(40));
+        b.setPadding(dp(10), dp(2), dp(10), dp(2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
+        lp.setMargins(dp(3), dp(2), dp(3), dp(2));
+        b.setLayoutParams(lp);
         return b;
     }
 

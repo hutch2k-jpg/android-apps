@@ -1,12 +1,16 @@
 # Subliminal Blaster
 
-Native Android app (version 1.1) that flashes affirmation messages briefly on screen — at subliminally fast speeds if you like — over other apps while you use your phone, or fullscreen inside the app.
+Native Android app (version 1.2) that flashes affirmation messages briefly on screen — at subliminally fast speeds if you like — over other apps while you use your phone, or fullscreen inside the app.
 
 Donationware: free to use. If it helps you and you'd like to support it, donations are welcome. Questions, help, or donations: **hutch2k@gmail.com**.
 
 ## ⚠ Safety first
 
 This app flashes text repeatedly. **If you have epilepsy or are sensitive to flashing lights, do not use it.** Stop immediately if you feel dizzy, nauseous, get a headache, or feel unwell. Only the text flashes — never the whole screen — and you can stop instantly from the notification. Longer flash durations and longer gaps between flashes are gentler. This is an affirmation practice tool and makes no medical or health claims.
+
+## Bug fix in 1.2
+
+The affirmations list could show blank, widely spaced rows on some phones, with the affirmation words invisible. The list has been rebuilt: each affirmation now sits in its own compact block with the words in large white type beside its tick box, and **✎ Edit**, **↑**, **↓**, and **✕ Delete** buttons underneath. Tapping the words also opens the editor, and the edit box itself is now dark text on cream so what you're typing is always readable. The app also pins its own color scheme (and opts out of force-dark inversion) so phone light/dark themes can't wash any text out.
 
 ## Controls (new in 1.1)
 

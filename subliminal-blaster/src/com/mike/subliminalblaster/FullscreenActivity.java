@@ -74,6 +74,8 @@ public class FullscreenActivity extends Activity implements FlashEngine.Listener
         controls.setGravity(Gravity.CENTER);
         pauseBtn = new Button(this);
         pauseBtn.setText("Pause");
+        pauseBtn.setTextColor(Color.parseColor("#FFF3E0"));
+        pauseBtn.setBackgroundColor(Color.parseColor("#3A2160"));
         pauseBtn.setOnClickListener(v -> {
             if (engine == null) return;
             if (engine.isPaused()) { engine.resume(); pauseBtn.setText("Pause"); }
@@ -81,6 +83,8 @@ public class FullscreenActivity extends Activity implements FlashEngine.Listener
         });
         Button exitBtn = new Button(this);
         exitBtn.setText("Exit");
+        exitBtn.setTextColor(Color.parseColor("#FFF3E0"));
+        exitBtn.setBackgroundColor(Color.parseColor("#3A2160"));
         exitBtn.setOnClickListener(v -> finish());
         controls.addView(pauseBtn);
         controls.addView(exitBtn);

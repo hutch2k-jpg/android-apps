@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The app paints its own dark purple UI with explicit colors everywhere.
+         This theme pins the platform defaults to match, and disables force-dark
+         so a phone's dark-mode inversion can never wash the text out. -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#1A0B2E</item>
+        <item name="android:colorBackground">#1A0B2E</item>
+        <item name="android:colorBackgroundFloating">#2A1548</item>
+        <item name="android:textColorPrimary">#FFF3E0</item>
+        <item name="android:textColorSecondary">#B39DDB</item>
+        <item name="android:textColorTertiary">#B39DDB</item>
+        <item name="android:colorAccent">#FFD54F</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>
