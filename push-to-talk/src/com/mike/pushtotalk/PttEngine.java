@@ -8,6 +8,9 @@ import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
+import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.AutomaticGainControl;
+import android.media.audiofx.NoiseSuppressor;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.os.Handler;
@@ -27,6 +30,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -40,6 +44,21 @@ import java.util.concurrent.TimeUnit;
  * presence and incoming audio alive while the app is in the background
  * or the screen is off). Because both share this engine there is never
  * a duplicate MQTT connection.
+ *
+ * Audio pipeline (protocol v2, app 1.4):
+ *  - 16 kHz mono voice, batched into 80 ms frames (12.5 packets/sec).
+ *  - IMA ADPCM compression: 640 bytes/frame, ~64 kbps (was ~256 kbps
+ *    raw PCM in 30 ms chunks). Each packet carries the codec state, so
+ *    lost/reordered packets never desynchronise the decoder.
+ *  - Every packet has a sequence number and timestamp. The receiver
+ *    reorders packets in an adaptive jitter buffer (240-640 ms target),
+ *    drops late/duplicate packets, and conceals losses by repeating
+ *    the last frame with a fade instead of chopping to silence.
+ *  - Capture, network publish and playback run on separate threads;
+ *    under backpressure the oldest queued audio is dropped rather
+ *    than building up latency.
+ *  - MQTT QoS 0 for audio: retransmitting stale voice (QoS 1) only
+ *    adds delay and jitter; a lost 80 ms frame is concealed instead.
  */
 public class PttEngine {
 
@@ -48,10 +67,18 @@ public class PttEngine {
     }
 
     static final int SAMPLE_RATE = 16000;
-    static final int FRAME_SAMPLES = 480; // 30 ms at 16 kHz
+    static final int FRAME_MS = 80;
+    static final int FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS / 1000; // 1280
+    static final int PROTOCOL_VERSION = 2;
+    static final int CODEC_ADPCM = 1;
     static final String[] BROKERS = {"broker.emqx.io", "test.mosquitto.org"};
     static final int BROKER_PORT = 1883;
     static final String PREFS = "ptt";
+
+    private static final int JITTER_MIN_MS = 240;
+    private static final int JITTER_DEFAULT_MS = 320;
+    private static final int JITTER_MAX_MS = 640;
+    private static final int TX_QUEUE_MAX = 30; // ~2.4 s of audio
 
     private static PttEngine instance;
 
@@ -83,14 +110,47 @@ public class PttEngine {
     private MqttClient mqtt;
     private Thread recordThread;
     private volatile boolean recording = false;
+    private volatile boolean sendEndMarker = false;
     private int txSeq = 0;
+    private final Object txSeqLock = new Object();
 
-    private final BlockingQueue<AudioPacket> playQueue = new LinkedBlockingQueue<>();
+    // Outbound audio: capture thread enqueues, TX thread publishes, so a
+    // slow socket never blocks the microphone.
+    private final BlockingQueue<byte[]> txQueue = new LinkedBlockingQueue<>(TX_QUEUE_MAX);
+
+    // ---- Receive jitter buffer (guarded by jitterLock) ----
+    private final Object jitterLock = new Object();
+    private final TreeMap<Integer, short[]> jitter = new TreeMap<>();
+    private boolean streamActive = false;
+    private boolean priming = false;
+    private long primeDeadlineMs = 0;
+    private String streamSender = "";
+    private int nextSeq = 0;
+    private int endSeq = -1;
+    private short[] lastFrame = null;
+    private int plcStreak = 0;
+    private boolean underrunEpisode = false;
+    private long lastPacketArrivalMs = 0;
+    private long lastUnderrunMs = 0;
+    private long lastAdaptMs = 0;
+
     private Thread playerThread;
     private volatile boolean playerRunning = false;
     private volatile AudioTrack receiveTrack;
     private volatile String receivingFrom = "";
-    private volatile long lastReceiveMs = 0;
+
+    // ---- Audio statistics (shown in diagnostics) ----
+    private volatile long rxPackets = 0;
+    private volatile long rxLost = 0;
+    private volatile long rxLate = 0;
+    private volatile long rxDup = 0;
+    private volatile long rxUnderruns = 0;
+    private volatile long rxOldFormat = 0;
+    private volatile long txPackets = 0;
+    private volatile long txDropped = 0;
+    private volatile int jitterTargetMs = JITTER_DEFAULT_MS;
+    private volatile long lastStatsNotifyMs = 0;
+    private volatile long lastOldFormatNoteMs = 0;
 
     // senderId -> [displayName, lastSeenMs]
     private final Map<String, Object[]> participants = new HashMap<>();
@@ -110,7 +170,8 @@ public class PttEngine {
         String sender;
         String name;
         int seq;
-        byte[] pcm;
+        long timestampMs;
+        short[] pcm; // decoded samples (audio packets only)
     }
 
     private PttEngine(Context context) {
@@ -118,6 +179,7 @@ public class PttEngine {
         audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
         senderId = randomHex(8);
         startPlayer();
+        startTxThread();
     }
 
     // ---------------- Listener / state accessors ----------------
@@ -138,6 +200,15 @@ public class PttEngine {
     private void notifyListeners() {
         for (Listener l : listeners) {
             try { l.onStateChanged(); } catch (Exception ignored) {}
+        }
+    }
+
+    /** Throttled notify so live stats refresh without flooding the UI. */
+    private void notifyStatsThrottled() {
+        long now = System.currentTimeMillis();
+        if (now - lastStatsNotifyMs >= 1000) {
+            lastStatsNotifyMs = now;
+            notifyListeners();
         }
     }
 
@@ -180,6 +251,29 @@ public class PttEngine {
         return sb.toString();
     }
 
+    public String getAudioStatsText() {
+        int bufferedMs;
+        synchronized (jitterLock) {
+            bufferedMs = jitter.size() * FRAME_MS;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("Audio: ADPCM 16 kHz, ").append(FRAME_MS).append(" ms frames, ~64 kbps");
+        sb.append("\nReceived: ").append(rxPackets)
+                .append("  lost/concealed: ").append(rxLost)
+                .append("  late: ").append(rxLate)
+                .append("  duplicate: ").append(rxDup)
+                .append("  underruns: ").append(rxUnderruns);
+        sb.append("\nJitter buffer: target ").append(jitterTargetMs)
+                .append(" ms, buffered now ").append(bufferedMs).append(" ms");
+        sb.append("\nSent: ").append(txPackets)
+                .append("  dropped (backpressure): ").append(txDropped);
+        if (rxOldFormat > 0) {
+            sb.append("\nOld-version audio ignored: ").append(rxOldFormat)
+                    .append(" packets (everyone must update to 1.4)");
+        }
+        return sb.toString();
+    }
+
     // ---------------- Connection ----------------
 
     public synchronized void connect(String partyName, String partyCode, String rawDisplayName) {
@@ -199,6 +293,7 @@ public class PttEngine {
         connected = false;
         connectedBroker = "";
         synchronized (participants) { participants.clear(); }
+        synchronized (jitterLock) { resetStreamLocked(); }
         receivingFrom = "";
         lastError = "";
         // Persist so a sticky foreground-service restart can reconnect.
@@ -229,6 +324,7 @@ public class PttEngine {
         wantConnected = false;
         handler.removeCallbacks(presenceTick);
         disconnectInternal();
+        synchronized (jitterLock) { resetStreamLocked(); }
         receivingFrom = "";
         prefs().edit().putBoolean("bgEnabled", false).apply();
         notifyListeners();
@@ -236,6 +332,7 @@ public class PttEngine {
 
     private void disconnectInternal() {
         stopTalkingInternal();
+        txQueue.clear();
         MqttClient m = mqtt;
         mqtt = null;
         if (m != null) m.shutdown();
@@ -257,7 +354,7 @@ public class PttEngine {
         }
     }
 
-    // ---------------- Talk / receive ----------------
+    // ---------------- Transmit ----------------
 
     /** Returns an error message, or null if transmitting started.
      *  Caller must have checked RECORD_AUDIO permission first. */
@@ -266,9 +363,16 @@ public class PttEngine {
         if (!connected || mqtt == null) {
             return "Not connected yet. Create/join a party and tap Connect, wait for Connected in the status, then hold to talk.";
         }
+        // Let a previous burst's capture thread finish flushing first.
+        Thread prev = recordThread;
+        if (prev != null && prev.isAlive()) {
+            try { prev.join(400); } catch (InterruptedException ignored) {}
+        }
         transmitting = true;
         recording = true;
+        sendEndMarker = false;
         receivingFrom = "";
+        synchronized (jitterLock) { resetStreamLocked(); } // half-duplex
         requestAudioFocus();
         recordThread = new Thread(this::recordLoop, "ptt-record");
         recordThread.start();
@@ -278,11 +382,9 @@ public class PttEngine {
 
     public void stopTalking() {
         boolean was = transmitting;
+        if (was) sendEndMarker = true; // capture thread sends it after flushing
         stopTalkingInternal();
-        if (was && mqtt != null && connected) {
-            mqtt.publishAudio(2, new byte[0]); // end-of-transmission marker
-        }
-        notifyListeners();
+        if (was) notifyListeners();
     }
 
     private void stopTalkingInternal() {
@@ -292,10 +394,15 @@ public class PttEngine {
 
     private void recordLoop() {
         AudioRecord recorder = null;
+        NoiseSuppressor ns = null;
+        AutomaticGainControl agc = null;
+        AcousticEchoCanceler aec = null;
+        Adpcm.Encoder encoder = new Adpcm.Encoder();
+        long talkStartMs = System.currentTimeMillis();
         try {
             int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            int bufSize = Math.max(minBuf, FRAME_SAMPLES * 2 * 4);
+            int bufSize = Math.max(minBuf, FRAME_SAMPLES * 2 * 6);
             recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, bufSize);
@@ -308,26 +415,56 @@ public class PttEngine {
             if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
                 setError("Microphone failed to start (AudioRecord state=" + recorder.getState() + "). Check mic permission and that no other app is using the mic.");
                 stopTalkingInternal();
-                notifyListeners();
                 return;
             }
+            // Best-effort voice processing; harmless if unsupported.
+            try {
+                int session = recorder.getAudioSessionId();
+                if (NoiseSuppressor.isAvailable()) {
+                    ns = NoiseSuppressor.create(session);
+                    if (ns != null) ns.setEnabled(true);
+                }
+                if (AutomaticGainControl.isAvailable()) {
+                    agc = AutomaticGainControl.create(session);
+                    if (agc != null) agc.setEnabled(true);
+                }
+                if (AcousticEchoCanceler.isAvailable()) {
+                    aec = AcousticEchoCanceler.create(session);
+                    if (aec != null) aec.setEnabled(true);
+                }
+            } catch (Throwable ignored) {}
             recorder.startRecording();
-            byte[] buf = new byte[FRAME_SAMPLES * 2];
-            while (recording && transmitting) {
-                int read = recorder.read(buf, 0, buf.length);
+            short[] frame = new short[FRAME_SAMPLES];
+            int filled = 0;
+            while (recording) {
+                int read = recorder.read(frame, filled, FRAME_SAMPLES - filled);
                 if (read > 0) {
-                    byte[] chunk = new byte[read];
-                    System.arraycopy(buf, 0, chunk, 0, read);
-                    MqttClient m = mqtt;
-                    if (m != null && connected) m.publishAudio(1, chunk);
+                    filled += read;
+                    if (filled >= FRAME_SAMPLES) {
+                        enqueueAudioFrame(encoder, frame, FRAME_SAMPLES,
+                                System.currentTimeMillis() - talkStartMs);
+                        filled = 0;
+                    }
                 } else if (read < 0) {
                     setError("Microphone read error code " + read + ".");
                     break;
                 }
             }
+            // Flush a partial final frame so the last words aren't clipped.
+            if (filled >= SAMPLE_RATE / 100) { // at least 10 ms
+                enqueueAudioFrame(encoder, frame, filled,
+                        System.currentTimeMillis() - talkStartMs);
+            }
         } catch (Throwable t) {
             setError("Microphone error: " + t.getMessage());
         } finally {
+            if (sendEndMarker) {
+                sendEndMarker = false;
+                enqueuePacket(buildPacket(2, System.currentTimeMillis() - talkStartMs, null, 0, 0, 0), true);
+            }
+            if (ns != null) { try { ns.release(); } catch (Exception ignored) {} }
+            if (agc != null) { try { agc.release(); } catch (Exception ignored) {} }
+            if (aec != null) { try { aec.release(); } catch (Exception ignored) {} }
             if (recorder != null) {
                 try { recorder.stop(); } catch (Exception ignored) {}
                 try { recorder.release(); } catch (Exception ignored) {}
@@ -336,26 +473,190 @@ public class PttEngine {
         }
     }
 
+    private void enqueueAudioFrame(Adpcm.Encoder encoder, short[] frame, int samples, long timestampMs) {
+        int predictor = encoder.getPredictor();
+        int index = encoder.getIndex();
+        byte[] coded = encoder.encode(frame, 0, samples);
+        enqueuePacket(buildPacket(1, timestampMs, coded, predictor, index, samples), false);
+    }
+
+    /**
+     * Protocol v2 packet:
+     * 'P','U', version, type(1=audio,2=end), sender[8], seq int32,
+     * timestampMs int32, codec, nameLen, name,
+     * [audio only: predictor int16, stepIndex, sampleCount int16, ADPCM nibbles]
+     * The different magic ('PU' vs v1 'PT') means old-version apps
+     * silently ignore these packets instead of playing garbage.
+     */
+    private byte[] buildPacket(int type, long timestampMs, byte[] coded,
+                               int predictor, int index, int samples) {
+        byte[] nameBytes = displayName().getBytes(StandardCharsets.UTF_8);
+        if (nameBytes.length > 48) {
+            byte[] trimmed = new byte[48];
+            System.arraycopy(nameBytes, 0, trimmed, 0, 48);
+            nameBytes = trimmed;
+        }
+        int seq;
+        synchronized (txSeqLock) { seq = txSeq++; }
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write('P'); body.write('U');
+        body.write(PROTOCOL_VERSION);
+        body.write(type);
+        byte[] id = senderId.getBytes(StandardCharsets.US_ASCII);
+        for (int i = 0; i < 8; i++) body.write(i < id.length ? id[i] : ' ');
+        writeInt(body, seq);
+        writeInt(body, (int) timestampMs);
+        body.write(CODEC_ADPCM);
+        body.write(nameBytes.length);
+        body.write(nameBytes, 0, nameBytes.length);
+        if (type == 1 && coded != null) {
+            body.write((predictor >> 8) & 0xff);
+            body.write(predictor & 0xff);
+            body.write(index & 0xff);
+            body.write((samples >> 8) & 0xff);
+            body.write(samples & 0xff);
+            body.write(coded, 0, coded.length);
+        }
+        return body.toByteArray();
+    }
+
+    private void writeInt(ByteArrayOutputStream out, int v) {
+        out.write((v >> 24) & 0xff);
+        out.write((v >> 16) & 0xff);
+        out.write((v >> 8) & 0xff);
+        out.write(v & 0xff);
+    }
+
+    private void enqueuePacket(byte[] packet, boolean isEndMarker) {
+        if (!txQueue.offer(packet)) {
+            // Backpressure: drop the oldest queued audio rather than
+            // building latency. The end marker always gets through.
+            txQueue.poll();
+            txDropped++;
+            if (!txQueue.offer(packet) && isEndMarker) {
+                txQueue.clear();
+                txQueue.offer(packet);
+            }
+        }
+    }
+
+    private void startTxThread() {
+        Thread tx = new Thread(() -> {
+            while (true) {
+                try {
+                    byte[] packet = txQueue.poll(500, TimeUnit.MILLISECONDS);
+                    if (packet == null) continue;
+                    MqttClient m = mqtt;
+                    if (m != null && connected) {
+                        m.publishAudioBytes(packet);
+                        txPackets++;
+                    } else {
+                        txDropped++;
+                    }
+                } catch (InterruptedException e) {
+                    return;
+                } catch (Throwable t) {
+                    txDropped++;
+                }
+            }
+        }, "ptt-tx");
+        tx.setDaemon(true);
+        tx.start();
+    }
+
+    // ---------------- Receive / jitter buffer ----------------
+
+    private void resetStreamLocked() {
+        jitter.clear();
+        streamActive = false;
+        priming = false;
+        streamSender = "";
+        endSeq = -1;
+        lastFrame = null;
+        plcStreak = 0;
+        underrunEpisode = false;
+    }
+
+    private void adaptTargetUpLocked() {
+        long now = System.currentTimeMillis();
+        if (now - lastAdaptMs < 1000) return;
+        lastAdaptMs = now;
+        jitterTargetMs = Math.min(JITTER_MAX_MS, jitterTargetMs + FRAME_MS);
+    }
+
     private void onAudioPacket(AudioPacket pkt, boolean endMarker) {
         String who = pkt.name != null && !pkt.name.isEmpty() ? pkt.name : pkt.sender;
         synchronized (participants) {
             participants.put(pkt.sender, new Object[]{who, System.currentTimeMillis()});
         }
         if (transmitting) return; // half-duplex: don't play while talking
-        if (endMarker) {
-            handler.postDelayed(() -> {
-                if (System.currentTimeMillis() - lastReceiveMs > 400) {
-                    receivingFrom = "";
-                    notifyListeners();
+        long now = System.currentTimeMillis();
+        synchronized (jitterLock) {
+            if (endMarker) {
+                if (streamActive && pkt.sender.equals(streamSender)) {
+                    endSeq = pkt.seq;
                 }
-            }, 450);
-            return;
+                return;
+            }
+            if (streamActive && !pkt.sender.equals(streamSender)) {
+                if (now - lastPacketArrivalMs < 600) {
+                    return; // someone else is mid-burst; one talker at a time
+                }
+                resetStreamLocked();
+            }
+            if (!streamActive) {
+                streamActive = true;
+                priming = true;
+                primeDeadlineMs = now + jitterTargetMs;
+                streamSender = pkt.sender;
+                nextSeq = pkt.seq;
+                endSeq = -1;
+                lastFrame = null;
+                plcStreak = 0;
+                underrunEpisode = false;
+                receivingFrom = who;
+                notifyListeners();
+            }
+            if (pkt.seq < nextSeq) {
+                rxLate++;
+                adaptTargetUpLocked();
+                notifyStatsThrottled();
+                return;
+            }
+            if (pkt.seq > nextSeq + 38) {
+                // >3 s sequence gap: previous burst's end marker was lost
+                // and this is a new burst. Resync instead of concealing
+                // seconds of phantom loss.
+                jitter.clear();
+                nextSeq = pkt.seq;
+                endSeq = -1;
+                priming = true;
+                primeDeadlineMs = now + jitterTargetMs;
+                lastFrame = null;
+                plcStreak = 0;
+            }
+            if (jitter.containsKey(pkt.seq)) {
+                rxDup++;
+                return;
+            }
+            jitter.put(pkt.seq, pkt.pcm);
+            rxPackets++;
+            lastPacketArrivalMs = now;
+            receivingFrom = who;
         }
-        receivingFrom = who;
-        lastReceiveMs = System.currentTimeMillis();
-        if (playQueue.size() > 60) playQueue.poll(); // drop oldest if badly behind
-        playQueue.offer(pkt);
-        notifyListeners();
+        notifyStatsThrottled();
+    }
+
+    private void onOldFormatPacket(String sender) {
+        if (sender.equals(senderId)) return;
+        rxOldFormat++;
+        long now = System.currentTimeMillis();
+        if (now - lastOldFormatNoteMs > 15000) {
+            lastOldFormatNoteMs = now;
+            lastError = "Someone in the party is using an old version of Push to Talk. "
+                    + "Audio only works when everyone has updated to version 1.4.";
+            notifyListeners();
+        }
     }
 
     private void startPlayer() {
@@ -370,7 +671,7 @@ public class PttEngine {
         try {
             int minBuf = AudioTrack.getMinBufferSize(SAMPLE_RATE,
                     AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            int bufSize = Math.max(minBuf, FRAME_SAMPLES * 2 * 8);
+            int bufSize = Math.max(minBuf, FRAME_SAMPLES * 2 * 3);
             track = new AudioTrack(AudioManager.STREAM_MUSIC, SAMPLE_RATE,
                     AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
                     bufSize, AudioTrack.MODE_STREAM);
@@ -381,25 +682,100 @@ public class PttEngine {
             receiveTrack = track;
             track.setVolume((float) volume);
             track.play();
-            boolean primed = false;
+            long nextFrameDueNs = 0;
             while (playerRunning) {
-                AudioPacket pkt = playQueue.poll(200, TimeUnit.MILLISECONDS);
-                if (pkt == null) {
-                    primed = false;
-                    if (!receivingFrom.isEmpty()
-                            && System.currentTimeMillis() - lastReceiveMs > 700) {
-                        receivingFrom = "";
-                        notifyListeners();
+                short[] frame = null;
+                boolean endStream = false;
+                synchronized (jitterLock) {
+                    long now = System.currentTimeMillis();
+                    if (!streamActive) {
+                        // idle
+                    } else if (transmitting) {
+                        resetStreamLocked();
+                        endStream = true;
+                    } else if (priming) {
+                        boolean enoughBuffered = jitter.size() * FRAME_MS >= jitterTargetMs;
+                        boolean burstEnded = endSeq >= 0;
+                        if (enoughBuffered || burstEnded || now >= primeDeadlineMs) {
+                            if (!jitter.isEmpty() || endSeq >= 0) {
+                                priming = false;
+                                nextFrameDueNs = System.nanoTime();
+                            } else if (now - lastPacketArrivalMs > 2000) {
+                                resetStreamLocked();
+                                endStream = true;
+                            }
+                        }
                     }
+                    if (streamActive && !priming) {
+                        if (jitter.containsKey(nextSeq)) {
+                            frame = jitter.remove(nextSeq);
+                            lastFrame = frame;
+                            plcStreak = 0;
+                            underrunEpisode = false;
+                            nextSeq++;
+                        } else if (endSeq >= 0 && nextSeq >= endSeq) {
+                            resetStreamLocked();
+                            endStream = true;
+                        } else if (!jitter.isEmpty() || endSeq >= 0) {
+                            // Later packets (or the end marker) prove this
+                            // frame is lost: conceal it, don't chop.
+                            frame = concealFrameLocked();
+                            rxLost++;
+                            nextSeq++;
+                        } else if (now - lastPacketArrivalMs > 2000) {
+                            resetStreamLocked();
+                            endStream = true;
+                        } else {
+                            // Buffer ran dry mid-burst: underrun. Conceal a
+                            // few frames, then re-prime with a bigger target.
+                            if (!underrunEpisode) {
+                                underrunEpisode = true;
+                                rxUnderruns++;
+                                lastUnderrunMs = now;
+                                adaptTargetUpLocked();
+                            }
+                            if (lastFrame != null && plcStreak < 3) {
+                                frame = concealFrameLocked();
+                                nextSeq++;
+                            } else {
+                                priming = true;
+                                primeDeadlineMs = now + jitterTargetMs;
+                            }
+                        }
+                    }
+                    // Slowly shrink the target again when the link is stable
+                    // and we are consistently over-buffered.
+                    if (streamActive && !priming
+                            && now - lastUnderrunMs > 8000
+                            && now - lastAdaptMs > 4000
+                            && jitterTargetMs > JITTER_MIN_MS
+                            && jitter.size() * FRAME_MS > jitterTargetMs + 160) {
+                        lastAdaptMs = now;
+                        jitterTargetMs = Math.max(JITTER_MIN_MS, jitterTargetMs - 40);
+                    }
+                }
+                if (endStream) {
+                    receivingFrom = "";
+                    notifyListeners();
+                }
+                if (frame == null) {
+                    Thread.sleep(20);
                     continue;
                 }
-                if (!primed) {
-                    Thread.sleep(80); // small jitter buffer
-                    primed = true;
+                // Pace playout at one frame per FRAME_MS; the track buffer
+                // absorbs scheduling slop without adding much latency.
+                long nowNs = System.nanoTime();
+                if (nextFrameDueNs == 0 || nowNs - nextFrameDueNs > 240_000_000L) {
+                    nextFrameDueNs = nowNs;
                 }
-                if (transmitting) continue;
+                long sleepNs = nextFrameDueNs - nowNs;
+                if (sleepNs > 0) {
+                    Thread.sleep(sleepNs / 1_000_000, (int) (sleepNs % 1_000_000));
+                }
+                nextFrameDueNs += FRAME_MS * 1_000_000L;
                 requestAudioFocus();
-                track.write(pkt.pcm, 0, pkt.pcm.length, AudioTrack.WRITE_BLOCKING);
+                track.write(frame, 0, frame.length, AudioTrack.WRITE_BLOCKING);
+                notifyStatsThrottled();
             }
         } catch (Throwable t) {
             if (playerRunning) setError("Speaker playback error: " + t.getMessage());
@@ -410,6 +786,20 @@ public class PttEngine {
                 try { track.release(); } catch (Exception ignored) {}
             }
         }
+    }
+
+    /** Packet-loss concealment: repeat the last frame, fading out. */
+    private short[] concealFrameLocked() {
+        plcStreak++;
+        short[] out = new short[FRAME_SAMPLES];
+        if (lastFrame == null) return out;
+        double fade = Math.pow(0.7, plcStreak);
+        int n = Math.min(lastFrame.length, FRAME_SAMPLES);
+        for (int i = 0; i < n; i++) {
+            out[i] = (short) (lastFrame[i] * fade);
+        }
+        lastFrame = out;
+        return out;
     }
 
     @SuppressWarnings("deprecation")
@@ -579,9 +969,9 @@ public class PttEngine {
 
         private void connectOnce(String broker) throws IOException {
             socket = new Socket();
+            socket.setTcpNoDelay(true); // voice packets must not wait to coalesce
             socket.connect(new InetSocketAddress(broker, BROKER_PORT), 8000);
             socket.setSoTimeout(70000);
-            socket.setTcpNoDelay(true);
             in = new DataInputStream(socket.getInputStream());
             out = socket.getOutputStream();
 
@@ -610,7 +1000,7 @@ public class PttEngine {
             ByteArrayOutputStream sub = new ByteArrayOutputStream();
             sub.write((pid >> 8) & 0xff); sub.write(pid & 0xff);
             writeUtf(sub, topicBase + "/#");
-            sub.write(0);
+            sub.write(0); // QoS 0: see class comment
             sendPacket(0x82, sub.toByteArray());
 
             long deadline = System.currentTimeMillis() + 8000;
@@ -696,26 +1086,53 @@ public class PttEngine {
 
         private void handleAudio(byte[] payload) {
             try {
-                if (payload.length < 18) return;
-                if (payload[0] != 'P' || payload[1] != 'T') return;
+                if (payload.length < 22) return;
+                if (payload[0] == 'P' && payload[1] == 'T') {
+                    // Protocol v1 (app 1.3 and older): raw PCM, incompatible.
+                    String sender = new String(payload, 4, 8, StandardCharsets.US_ASCII).trim();
+                    onOldFormatPacket(sender);
+                    return;
+                }
+                if (payload[0] != 'P' || payload[1] != 'U') return;
+                if ((payload[2] & 0xff) != PROTOCOL_VERSION) return;
                 int type = payload[3] & 0xff;
                 String sender = new String(payload, 4, 8, StandardCharsets.US_ASCII).trim();
                 if (sender.equals(senderId)) return;
-                int seq = ((payload[12] & 0xff) << 24) | ((payload[13] & 0xff) << 16)
-                        | ((payload[14] & 0xff) << 8) | (payload[15] & 0xff);
-                int nameLen = payload[17] & 0xff;
-                int headerLen = 18 + nameLen;
-                if (payload.length < headerLen) return;
+                int seq = readInt(payload, 12);
+                long timestampMs = readInt(payload, 16) & 0xffffffffL;
+                int codec = payload[20] & 0xff;
+                int nameLen = payload[21] & 0xff;
+                int pos = 22 + nameLen;
+                if (payload.length < pos) return;
                 String name = nameLen > 0
-                        ? new String(payload, 18, nameLen, StandardCharsets.UTF_8) : sender;
+                        ? new String(payload, 22, nameLen, StandardCharsets.UTF_8) : sender;
                 AudioPacket pkt = new AudioPacket();
                 pkt.sender = sender;
                 pkt.name = name;
                 pkt.seq = seq;
-                pkt.pcm = new byte[payload.length - headerLen];
-                System.arraycopy(payload, headerLen, pkt.pcm, 0, pkt.pcm.length);
-                onAudioPacket(pkt, type == 2);
+                pkt.timestampMs = timestampMs;
+                if (type == 2) {
+                    onAudioPacket(pkt, true);
+                    return;
+                }
+                if (type != 1 || codec != CODEC_ADPCM) return;
+                if (payload.length < pos + 5) return;
+                int predictor = (payload[pos] << 8) | (payload[pos + 1] & 0xff);
+                int index = payload[pos + 2] & 0xff;
+                int samples = ((payload[pos + 3] & 0xff) << 8) | (payload[pos + 4] & 0xff);
+                pos += 5;
+                if (samples <= 0 || samples > FRAME_SAMPLES * 2) return;
+                if (payload.length < pos + (samples + 1) / 2) return;
+                Adpcm.Decoder decoder = new Adpcm.Decoder();
+                decoder.reset(predictor, index);
+                pkt.pcm = decoder.decode(payload, pos, samples);
+                onAudioPacket(pkt, false);
             } catch (Exception ignored) {}
+        }
+
+        private int readInt(byte[] b, int off) {
+            return ((b[off] & 0xff) << 24) | ((b[off + 1] & 0xff) << 16)
+                    | ((b[off + 2] & 0xff) << 8) | (b[off + 3] & 0xff);
         }
 
         void publishPresence(boolean leave) {
@@ -726,31 +1143,13 @@ public class PttEngine {
             } catch (Exception ignored) {}
         }
 
-        void publishAudio(int type, byte[] pcm) {
+        void publishAudioBytes(byte[] packet) {
             try {
-                byte[] nameBytes = displayName().getBytes(StandardCharsets.UTF_8);
-                if (nameBytes.length > 48) {
-                    byte[] trimmed = new byte[48];
-                    System.arraycopy(nameBytes, 0, trimmed, 0, 48);
-                    nameBytes = trimmed;
-                }
-                ByteArrayOutputStream body = new ByteArrayOutputStream();
-                body.write('P'); body.write('T');
-                body.write(1);
-                body.write(type);
-                byte[] id = senderId.getBytes(StandardCharsets.US_ASCII);
-                for (int i = 0; i < 8; i++) body.write(i < id.length ? id[i] : ' ');
-                int seq = txSeq++;
-                body.write((seq >> 24) & 0xff); body.write((seq >> 16) & 0xff);
-                body.write((seq >> 8) & 0xff); body.write(seq & 0xff);
-                body.write(1);
-                body.write(nameBytes.length);
-                body.write(nameBytes);
-                body.write(pcm);
-                publish(topicBase + "/audio", body.toByteArray());
+                publish(topicBase + "/audio", packet);
             } catch (Exception e) {
                 lastError = "Send failed: " + friendly(e);
                 notifyListeners();
+                throw new RuntimeException(e);
             }
         }
 
@@ -758,7 +1157,7 @@ public class PttEngine {
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             writeUtf(body, topic);
             body.write(payload);
-            sendPacket(0x30, body.toByteArray());
+            sendPacket(0x30, body.toByteArray()); // QoS 0
         }
 
         private int nextPacketId() {

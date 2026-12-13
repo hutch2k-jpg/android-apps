@@ -66,7 +66,7 @@ import java.util.concurrent.TimeUnit;
 public class MainActivity extends Activity {
 
     private static final String HELP_EMAIL = "hutch2k@gmail.com";
-    private static final String APP_VERSION = "Push to Talk 1.3";
+    private static final String APP_VERSION = "Push to Talk 1.4";
     private static final int REQ_RECORD = 42;
     private static final int REQ_NOTIFICATIONS = 43;
     private static final int SAMPLE_RATE = 16000;
@@ -410,11 +410,21 @@ public class MainActivity extends Activity {
                 + "while the app is still open. A notification stays visible while background mode is on: tap it to come back and talk, "
                 + "or use its Stop action to disconnect. Talking itself stays in the app. Background mode uses some battery, and some phones' "
                 + "battery savers may stop it - if that happens, use the Battery settings button and allow Push to Talk to run unrestricted.\n\n"
+                + "Important: everyone must update\n"
+                + "Version 1.4 uses a new, much clearer audio format (compressed voice with a jitter buffer, "
+                + "to fix choppy, unintelligible audio). It cannot talk to version 1.3 or older. "
+                + "Everyone in the party must install 1.4 - if someone is still on an old version, "
+                + "the status line will tell you and their audio will be ignored.\n\n"
                 + "Privacy\n"
                 + "Treat the party code like a password: anyone who knows it can join and listen. Audio goes through a public internet relay and is not end-to-end encrypted, so don't use it for sensitive conversations.\n\n"
                 + "No audio?\n"
                 + "Use \"Test tone (440 Hz)\" to check the speaker/headphones and \"Mic test\" to record 3 seconds and play it back. "
                 + "That separates mic/speaker problems from connection problems. Also check media volume and Bluetooth/headphone routing.\n\n"
+                + "Choppy audio?\n"
+                + "The status line at the bottom shows live audio statistics: packets received, lost/concealed, late, "
+                + "underruns, and the jitter buffer size. A few lost packets is normal and is smoothed over; "
+                + "lots of late packets or underruns means a weak connection - try Wi-Fi instead of mobile data, "
+                + "or move closer to the router. If it is still choppy, note those numbers and report them.\n\n"
                 + "Donationware\n"
                 + "This app is donationware: free to use. If it helps you and you'd like to support it, donations are welcome. Get in touch at " + HELP_EMAIL;
 
@@ -891,27 +901,40 @@ public class MainActivity extends Activity {
                     engine.setError("Mic test failed: microphone not initialized (state=" + recorder.getState() + "). Check mic permission.");
                     return;
                 }
-                ByteArrayOutputStream data = new ByteArrayOutputStream();
-                byte[] buf = new byte[FRAME_SAMPLES * 2];
+                // Record, then run the audio through the same ADPCM codec
+                // used for party audio, so the test proves the local
+                // encode/decode path as well as mic and speaker.
+                short[] recorded = new short[SAMPLE_RATE * 3];
+                int totalRead = 0;
                 recorder.startRecording();
                 long end = System.currentTimeMillis() + 3000;
                 long peak = 0;
-                while (System.currentTimeMillis() < end) {
-                    int read = recorder.read(buf, 0, buf.length);
+                while (System.currentTimeMillis() < end && totalRead < recorded.length) {
+                    int read = recorder.read(recorded, totalRead, recorded.length - totalRead);
                     if (read > 0) {
-                        data.write(buf, 0, read);
-                        for (int i = 0; i + 1 < read; i += 2) {
-                            int v = (buf[i] & 0xff) | (buf[i + 1] << 8);
-                            if (v > 32767) v -= 65536;
-                            peak = Math.max(peak, Math.abs(v));
+                        for (int i = totalRead; i < totalRead + read; i++) {
+                            peak = Math.max(peak, Math.abs((int) recorded[i]));
                         }
+                        totalRead += read;
                     }
                 }
                 try { recorder.stop(); } catch (Exception ignored) {}
                 recorder.release();
                 recorder = null;
-                byte[] pcm = data.toByteArray();
-                engine.setError("Mic test: recorded " + pcm.length + " bytes, peak level " + peak + "/32767. Playing it back now...");
+                short[] decoded = new short[totalRead];
+                Adpcm.Encoder encoder = new Adpcm.Encoder();
+                int frameSamples = PttEngine.FRAME_SAMPLES;
+                for (int off = 0; off < totalRead; off += frameSamples) {
+                    int len = Math.min(frameSamples, totalRead - off);
+                    int predictor = encoder.getPredictor();
+                    int index = encoder.getIndex();
+                    byte[] coded = encoder.encode(recorded, off, len);
+                    Adpcm.Decoder decoder = new Adpcm.Decoder();
+                    decoder.reset(predictor, index);
+                    short[] out = decoder.decode(coded, 0, len);
+                    System.arraycopy(out, 0, decoded, off, len);
+                }
+                engine.setError("Mic test: recorded " + totalRead + " samples, peak level " + peak + "/32767. Playing it back through the ADPCM codec now...");
                 handler.post(this::updateStatus);
                 int minOut = AudioTrack.getMinBufferSize(SAMPLE_RATE,
                         AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
@@ -925,9 +948,9 @@ public class MainActivity extends Activity {
                 track.setVolume(1.0f);
                 requestAudioFocus();
                 track.play();
-                track.write(pcm, 0, pcm.length, AudioTrack.WRITE_BLOCKING);
+                track.write(decoded, 0, decoded.length, AudioTrack.WRITE_BLOCKING);
                 Thread.sleep(200);
-                engine.setError("Mic test finished. Peak level " + peak + "/32767"
+                engine.setError("Mic test finished (played back through the ADPCM codec). Peak level " + peak + "/32767"
                         + (peak < 300 ? " - that is very quiet; check the mic isn't covered/muted."
                         : " - mic picked up sound.") + " Output: " + routedDeviceText(track) + ".");
             } catch (Throwable t) {
@@ -986,6 +1009,7 @@ public class MainActivity extends Activity {
         sb.append("\nOutput: ").append(engine.routedDeviceText());
         sb.append("\nMedia volume: ").append(mediaVolumeText());
         sb.append("\nInternet: ").append(engine.isOnline() ? "online" : "OFFLINE - check Wi-Fi/mobile data");
+        sb.append("\n").append(engine.getAudioStatsText());
         if (!engine.getLastError().isEmpty()) sb.append("\n").append(engine.getLastError());
         statusLabel.setText(sb.toString());
     }
