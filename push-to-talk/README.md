@@ -3,7 +3,7 @@
 Internet walkie-talkie: hold the big button to talk, release to listen.
 Everyone connected to the same channel code hears each other.
 
-- Package: `com.mike.pushtotalk`, version 1.1 (versionCode 2)
+- Package: `com.mike.pushtotalk`, version 1.2 (versionCode 3)
 - minSdk 23 (Android 6.0), targetSdk 34
 - No account and no server of ours: audio goes through a public MQTT
   broker (`broker.emqx.io:1883`, fallback `test.mosquitto.org:1883`)
@@ -50,8 +50,40 @@ Created/joined parties are saved on the phone. Pick one from the
 or **Delete selected** to remove it from this phone (other members are
 unaffected). **Save this party** saves the name/code currently typed.
 
-Keep the app open in the foreground while using it (v1 has no
-background/foreground service).
+## Background mode (new in 1.2)
+
+You can keep hearing the party with the app closed or the screen off:
+
+1. Connect to a party as usual.
+2. While the app is still open, tap **Run in background**. Allow
+   notifications if Android asks (Android 13+).
+3. Leave the app or turn the screen off. A persistent notification
+   shows the party, whether you are connected/reconnecting, and who is
+   talking. Incoming party audio keeps playing, presence keeps
+   updating, and the connection reconnects automatically if the
+   network drops.
+4. Tap the notification to come back into the app and talk.
+   **Talking itself stays in the app** (hold-to-talk is on the main
+   screen; there is no talk button on the notification).
+5. Use the notification's **Stop** action to disconnect completely, or
+   tap **Run in background** again in the app to turn background mode
+   off while staying connected in the foreground.
+
+Limitations:
+
+- Background mode must be turned on from the open app after connecting.
+  Android does not let apps start this kind of service from the
+  background on their own.
+- The notification stays visible the whole time background mode is on.
+  That is required by Android for foreground services.
+- It uses some battery: the connection, presence and audio stay alive,
+  and a partial wake lock (12-hour safety timeout) keeps the CPU from
+  sleeping through incoming audio.
+- Some phones' battery savers (especially aggressive OEM ones) may
+  still stop it. If background mode keeps getting killed, tap
+  **Battery settings** in the app and allow Push to Talk to run
+  unrestricted / exempt it from battery optimization. The status line
+  in the app shows whether the app is currently exempt.
 
 ## Tests built in
 
@@ -73,6 +105,14 @@ hutch2k@gmail.com.
 
 - Microphone (RECORD_AUDIO): to record your voice while holding the button.
 - Internet + network state: to reach the MQTT broker.
+- Foreground service + foreground service (media playback)
+  (FOREGROUND_SERVICE, FOREGROUND_SERVICE_MEDIA_PLAYBACK): background
+  mode runs as a media-playback foreground service so incoming party
+  audio keeps playing with the app closed / screen off.
+- Notifications (POST_NOTIFICATIONS, Android 13+): shows the persistent
+  background-mode notification with its Stop action.
+- Wake lock (WAKE_LOCK): partial wake lock while background mode is on,
+  so the CPU does not sleep through incoming audio (12-hour timeout).
 
 ## Build
 
