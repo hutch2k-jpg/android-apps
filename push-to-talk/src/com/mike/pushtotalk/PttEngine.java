@@ -59,6 +59,23 @@ import java.util.concurrent.TimeUnit;
  *    than building up latency.
  *  - MQTT QoS 0 for audio: retransmitting stale voice (QoS 1) only
  *    adds delay and jitter; a lost 80 ms frame is concealed instead.
+ *
+ * Party joining/presence (app 1.5):
+ *  - The invite code alone is the party key (see PartyCode): it is
+ *    normalised (case/spaces/hyphens ignored) and the party name is
+ *    only a local label, so name differences can no longer split a
+ *    party. Topics moved to a v2 namespace: a clean break, everyone
+ *    creates/joins fresh on 1.5.
+ *  - Each party has a deterministic "home" broker derived from the
+ *    code, so all phones converge on the same broker. The other
+ *    broker is only a fallback; a phone stuck on the fallback probes
+ *    for the home broker and migrates back when it is reachable.
+ *    (In 1.4 each phone alternated brokers independently after a
+ *    drop, which could split one party across two brokers.)
+ *  - Presence heartbeats every 5 s, members expire after 20 s, and
+ *    joining sends a "hello" that existing members answer at once,
+ *    so the member list populates immediately instead of within
+ *    a heartbeat or two.
  */
 public class PttEngine {
 
@@ -102,7 +119,9 @@ public class PttEngine {
     private volatile String connectedBroker = "";
     private volatile String currentTopicBase = "";
     private volatile String currentPartyName = "";
-    private volatile String currentPartyCode = "";
+    private volatile String currentPartyCode = ""; // normalised (PartyCode)
+    private volatile String currentFingerprint = "";
+    private volatile String homeBroker = "";
     private volatile String lastError = "";
     private volatile boolean transmitting = false;
     private volatile double volume = 0.9;
@@ -152,17 +171,21 @@ public class PttEngine {
     private volatile long lastStatsNotifyMs = 0;
     private volatile long lastOldFormatNoteMs = 0;
 
-    // senderId -> [displayName, lastSeenMs]
-    private final Map<String, Object[]> participants = new HashMap<>();
+    // Other members seen via presence (self is never stored).
+    private final PresenceStore presence = new PresenceStore();
+    private volatile long presenceTxCount = 0;
+    private volatile long presenceRxCount = 0;
+    private volatile long lastPresenceRxMs = 0;
+    private volatile long lastHelloResponseMs = 0;
 
     private final Runnable presenceTick = new Runnable() {
         @Override public void run() {
             if (connected && mqtt != null) {
-                mqtt.publishPresence(false);
+                mqtt.publishPresence("join");
             }
-            pruneParticipants();
+            presence.prune(System.currentTimeMillis());
             notifyListeners();
-            if (wantConnected) handler.postDelayed(this, 10000);
+            if (wantConnected) handler.postDelayed(this, 5000);
         }
     };
 
@@ -218,6 +241,14 @@ public class PttEngine {
     public String getConnectedBroker() { return connectedBroker; }
     public String getPartyName() { return currentPartyName; }
     public String getPartyCode() { return currentPartyCode; }
+    public String getPartyFingerprint() { return currentFingerprint; }
+    public String getHomeBroker() { return homeBroker; }
+    public boolean isOnHomeBroker() {
+        return !connectedBroker.isEmpty() && connectedBroker.equals(homeBroker);
+    }
+    public long getPresenceTxCount() { return presenceTxCount; }
+    public long getPresenceRxCount() { return presenceRxCount; }
+    public long getLastPresenceRxMs() { return lastPresenceRxMs; }
     public String getLastError() { return lastError; }
     public String getReceivingFrom() { return receivingFrom; }
     public String getSenderId() { return senderId; }
@@ -269,7 +300,7 @@ public class PttEngine {
                 .append("  dropped (backpressure): ").append(txDropped);
         if (rxOldFormat > 0) {
             sb.append("\nOld-version audio ignored: ").append(rxOldFormat)
-                    .append(" packets (everyone must update to 1.4)");
+                    .append(" packets (everyone must update to 1.5)");
         }
         return sb.toString();
     }
@@ -278,34 +309,52 @@ public class PttEngine {
 
     public synchronized void connect(String partyName, String partyCode, String rawDisplayName) {
         setDisplayName(rawDisplayName);
+        // The code alone is the party key, normalised so case, spaces
+        // and hyphens never matter. The name is only a local label.
+        String code = PartyCode.extract(partyCode);
+        if (!PartyCode.isValid(code)) {
+            lastError = "That party code doesn't look right. Paste the whole invite, "
+                    + "or just the code from it (at least " + PartyCode.MIN_LENGTH
+                    + " letters/numbers), then tap Join. The party name alone "
+                    + "can't join a party - the code is the key.";
+            notifyListeners();
+            return;
+        }
         // Already connected/connecting to this exact party: keep the
-        // existing connection (e.g. activity returning from background).
-        if (wantConnected && partyCode.equals(currentPartyCode)) {
+        // existing connection (e.g. activity returning from background),
+        // just refresh the label/name and re-announce presence.
+        if (wantConnected && code.equals(currentPartyCode)) {
             currentPartyName = partyName;
+            if (connected && mqtt != null) mqtt.publishPresence("join");
             notifyListeners();
             return;
         }
         disconnectInternal();
         currentPartyName = partyName;
-        currentPartyCode = partyCode;
-        currentTopicBase = "mike-ptt/v1/" + partyCode;
+        currentPartyCode = code;
+        currentFingerprint = PartyCode.fingerprint(code);
+        homeBroker = BROKERS[PartyCode.homeBrokerIndex(code, BROKERS.length)];
+        currentTopicBase = PartyCode.topicBase(code);
         wantConnected = true;
         connected = false;
         connectedBroker = "";
-        synchronized (participants) { participants.clear(); }
+        presence.clear();
+        presenceTxCount = 0;
+        presenceRxCount = 0;
+        lastPresenceRxMs = 0;
         synchronized (jitterLock) { resetStreamLocked(); }
         receivingFrom = "";
         lastError = "";
         // Persist so a sticky foreground-service restart can reconnect.
         prefs().edit()
                 .putString("bgPartyName", partyName)
-                .putString("bgPartyCode", partyCode)
+                .putString("bgPartyCode", code)
                 .putString("bgDisplayName", displayName)
                 .apply();
         mqtt = new MqttClient(currentTopicBase);
         mqtt.start();
         handler.removeCallbacks(presenceTick);
-        handler.postDelayed(presenceTick, 3000);
+        handler.postDelayed(presenceTick, 1000);
         notifyListeners();
     }
 
@@ -586,9 +635,7 @@ public class PttEngine {
 
     private void onAudioPacket(AudioPacket pkt, boolean endMarker) {
         String who = pkt.name != null && !pkt.name.isEmpty() ? pkt.name : pkt.sender;
-        synchronized (participants) {
-            participants.put(pkt.sender, new Object[]{who, System.currentTimeMillis()});
-        }
+        presence.seen(pkt.sender, who, System.currentTimeMillis());
         if (transmitting) return; // half-duplex: don't play while talking
         long now = System.currentTimeMillis();
         synchronized (jitterLock) {
@@ -654,7 +701,7 @@ public class PttEngine {
         if (now - lastOldFormatNoteMs > 15000) {
             lastOldFormatNoteMs = now;
             lastError = "Someone in the party is using an old version of Push to Talk. "
-                    + "Audio only works when everyone has updated to version 1.4.";
+                    + "Audio only works when everyone has updated to version 1.5.";
             notifyListeners();
         }
     }
@@ -814,35 +861,31 @@ public class PttEngine {
 
     // ---------------- Presence / diagnostics helpers ----------------
 
-    private void pruneParticipants() {
-        long now = System.currentTimeMillis();
-        synchronized (participants) {
-            Iterator<Map.Entry<String, Object[]>> it = participants.entrySet().iterator();
-            while (it.hasNext()) {
-                Map.Entry<String, Object[]> e = it.next();
-                if (now - (Long) e.getValue()[1] > 35000) it.remove();
-            }
-        }
-    }
-
     public int participantCount() {
-        pruneParticipants();
-        synchronized (participants) {
-            return participants.size() + 1; // + me
-        }
+        return presence.otherCount(System.currentTimeMillis()) + 1; // + me
     }
 
     public List<String> participantNames() {
-        pruneParticipants();
         List<String> names = new ArrayList<>();
         names.add(displayName() + " (you)");
-        synchronized (participants) {
-            List<String> others = new ArrayList<>();
-            for (Object[] v : participants.values()) others.add(String.valueOf(v[0]));
-            Collections.sort(others);
-            names.addAll(others);
+        for (PresenceStore.Member m : presence.liveMembers(System.currentTimeMillis())) {
+            names.add(m.name);
         }
         return names;
+    }
+
+    /** Member list with last-seen, for the main screen: two people
+     *  with the same display name both show, and a stale member is
+     *  visibly stale before they expire. */
+    public List<String> participantDetails() {
+        long now = System.currentTimeMillis();
+        List<String> lines = new ArrayList<>();
+        lines.add(displayName() + " (you)");
+        for (PresenceStore.Member m : presence.liveMembers(now)) {
+            long ago = m.seenSecondsAgo(now);
+            lines.add(m.name + (ago <= 1 ? " (just seen)" : " (seen " + ago + "s ago)"));
+        }
+        return lines;
     }
 
     public String mediaVolumeText() {
@@ -899,6 +942,7 @@ public class PttEngine {
         private OutputStream out;
         private final Object writeLock = new Object();
         private int packetId = 1;
+        private volatile boolean migrateToHome = false;
 
         MqttClient(String topicBase) {
             super("ptt-mqtt");
@@ -910,7 +954,7 @@ public class PttEngine {
             running = false;
             try {
                 if (connected) {
-                    publishPresence(true);
+                    publishPresence("leave");
                     sendPacket(0xE0, new byte[0]); // DISCONNECT
                 }
             } catch (Exception ignored) {}
@@ -925,26 +969,58 @@ public class PttEngine {
             out = null;
         }
 
+        private String otherBroker() {
+            for (String b : BROKERS) {
+                if (!b.equals(homeBroker)) return b;
+            }
+            return homeBroker;
+        }
+
         @Override
         public void run() {
-            int attempt = 0;
+            // Every phone in the party computes the same home broker
+            // from the code. Try home first, home again, then the
+            // fallback once, then home again... After any successful
+            // connection drops, home is tried first again, so phones
+            // converge instead of splitting across brokers.
+            int failures = 0;
             while (running && wantConnected) {
-                String broker = BROKERS[attempt % BROKERS.length];
+                boolean useHome = (failures % 3 != 2);
+                String broker = useHome ? homeBroker : otherBroker();
                 try {
                     connectOnce(broker);
                     if (!running || mqtt != this) break;
-                    attempt = 0;
+                    failures = 0;
                     connected = true;
                     connectedBroker = broker;
-                    lastError = "Connected to party \"" + currentPartyName + "\". Hold the button to talk.";
+                    presence.clear();
+                    lastError = "Connected to party \"" + currentPartyName
+                            + "\" (party check " + currentFingerprint + ") via " + broker + "."
+                            + (useHome ? "" : " That is the fallback server; this party's home server is "
+                                    + homeBroker + ", and the app will move back there when it can reach it. "
+                                    + "If you can't see the others, check their status shows the same server.")
+                            + " Hold the button to talk.";
                     notifyListeners();
-                    publishPresence(false);
+                    // "hello" asks existing members to re-announce at
+                    // once, so the member list fills immediately.
+                    // Resubscription already happened in connectOnce.
+                    publishPresence("hello");
+                    if (!useHome) startHomeProbeThread();
                     readLoop();
                 } catch (Throwable t) {
-                    if (running && wantConnected && mqtt == this) {
-                        lastError = "Connection to " + broker + " failed/lost: " + friendly(t)
-                                + ". Retrying" + (attempt % BROKERS.length == 0 ? " with fallback broker..." : "...")
-                                + " Check internet; some networks block port 1883.";
+                    if (migrateToHome) {
+                        migrateToHome = false;
+                        failures = 0;
+                        lastError = "This party's home server (" + homeBroker
+                                + ") is reachable again - reconnecting there so the whole party is together...";
+                        notifyListeners();
+                    } else if (running && wantConnected && mqtt == this) {
+                        failures++;
+                        String next = (failures % 3 == 2) ? otherBroker() : homeBroker;
+                        lastError = "Couldn't reach " + broker + " (" + friendly(t) + "). "
+                                + "Retrying via " + next + "... Everyone in the party should end up on "
+                                + homeBroker + " (this party's home server). Check internet; "
+                                + "some networks block port 1883.";
                         notifyListeners();
                     }
                 } finally {
@@ -956,9 +1032,76 @@ public class PttEngine {
                     notifyListeners();
                 }
                 if (!running || !wantConnected) break;
-                attempt++;
-                long backoff = Math.min(30000, 2000L * (1L << Math.min(attempt, 4)));
+                long backoff = failures == 0 ? 600
+                        : Math.min(20000, 1500L << Math.min(failures, 4));
                 try { Thread.sleep(backoff); } catch (InterruptedException e) { break; }
+            }
+        }
+
+        /** While stuck on the fallback broker, periodically check
+         *  whether the party's home broker is reachable again; if so,
+         *  drop the fallback connection so run() reconnects home.
+         *  The probe is a bare MQTT CONNECT/CONNACK/DISCONNECT: it
+         *  subscribes to nothing and publishes no presence. */
+        private void startHomeProbeThread() {
+            Thread probe = new Thread(() -> {
+                while (running && wantConnected && mqtt == this && connected
+                        && !homeBroker.equals(connectedBroker)) {
+                    try { Thread.sleep(45000); } catch (InterruptedException e) { return; }
+                    if (!running || !wantConnected || mqtt != this || !connected
+                            || homeBroker.equals(connectedBroker)) return;
+                    if (probeBroker(homeBroker)) {
+                        migrateToHome = true;
+                        closeSocket(); // breaks readLoop; run() reconnects home
+                        return;
+                    }
+                }
+            }, "ptt-home-probe");
+            probe.setDaemon(true);
+            probe.start();
+        }
+
+        private boolean probeBroker(String broker) {
+            Socket probeSocket = null;
+            try {
+                probeSocket = new Socket();
+                probeSocket.connect(new InetSocketAddress(broker, BROKER_PORT), 6000);
+                probeSocket.setSoTimeout(6000);
+                OutputStream probeOut = probeSocket.getOutputStream();
+                DataInputStream probeIn = new DataInputStream(probeSocket.getInputStream());
+                ByteArrayOutputStream vh = new ByteArrayOutputStream();
+                writeUtf(vh, "MQTT");
+                vh.write(4);
+                vh.write(0x02); // clean session
+                vh.write(0); vh.write(30); // keepalive 30s
+                ByteArrayOutputStream payload = new ByteArrayOutputStream();
+                writeUtf(payload, "mike-ptt-probe-" + senderId + "-" + randomHex(6));
+                ByteArrayOutputStream body = new ByteArrayOutputStream();
+                body.write(vh.toByteArray());
+                body.write(payload.toByteArray());
+                probeOut.write(encodePacket(0x10, body.toByteArray()));
+                probeOut.flush();
+                int first = probeIn.read();
+                if (first < 0 || (first & 0xF0) != 0x20) return false;
+                int length = probeIn.read();
+                if (length < 2) return false;
+                byte[] connack = new byte[length];
+                int off = 0;
+                while (off < length) {
+                    int n = probeIn.read(connack, off, length - off);
+                    if (n < 0) return false;
+                    off += n;
+                }
+                boolean ok = connack[1] == 0;
+                try {
+                    probeOut.write(encodePacket(0xE0, new byte[0]));
+                    probeOut.flush();
+                } catch (Exception ignored) {}
+                return ok;
+            } catch (Exception e) {
+                return false;
+            } finally {
+                try { if (probeSocket != null) probeSocket.close(); } catch (Exception ignored) {}
             }
         }
 
@@ -1075,10 +1218,23 @@ public class PttEngine {
                 String id = parts[0];
                 if (id.equals(senderId)) return;
                 String name = parts[1].isEmpty() ? id : parts[1];
-                boolean leave = "leave".equals(parts[2]);
-                synchronized (participants) {
-                    if (leave) participants.remove(id);
-                    else participants.put(id, new Object[]{name, System.currentTimeMillis()});
+                String state = parts[2];
+                presenceRxCount++;
+                lastPresenceRxMs = System.currentTimeMillis();
+                if ("leave".equals(state)) {
+                    presence.remove(id);
+                } else {
+                    presence.seen(id, name, System.currentTimeMillis());
+                    if ("hello".equals(state)) {
+                        // Someone just joined/reconnected: re-announce
+                        // at once so their member list fills immediately
+                        // (throttled so a busy party doesn't storm).
+                        long now = System.currentTimeMillis();
+                        if (connected && now - lastHelloResponseMs >= 1000) {
+                            lastHelloResponseMs = now;
+                            publishPresence("join");
+                        }
+                    }
                 }
                 notifyListeners();
             } catch (Exception ignored) {}
@@ -1135,11 +1291,14 @@ public class PttEngine {
                     | ((b[off + 2] & 0xff) << 8) | (b[off + 3] & 0xff);
         }
 
-        void publishPresence(boolean leave) {
-            if (!connected && !leave) return;
+        /** state: "hello" (just joined, please re-announce),
+         *  "join" (heartbeat / hello response), or "leave". */
+        void publishPresence(String state) {
+            if (!connected && !"leave".equals(state)) return;
             try {
-                String s = senderId + "|" + displayName() + "|" + (leave ? "leave" : "join");
+                String s = senderId + "|" + displayName() + "|" + state;
                 publish(topicBase + "/presence", s.getBytes(StandardCharsets.UTF_8));
+                presenceTxCount++;
             } catch (Exception ignored) {}
         }
 
@@ -1172,21 +1331,25 @@ public class PttEngine {
             out.write(b);
         }
 
+        private byte[] encodePacket(int firstByte, byte[] body) {
+            ByteArrayOutputStream packet = new ByteArrayOutputStream();
+            packet.write(firstByte);
+            int len = body.length;
+            do {
+                int digit = len % 128;
+                len /= 128;
+                if (len > 0) digit |= 0x80;
+                packet.write(digit);
+            } while (len > 0);
+            packet.write(body, 0, body.length);
+            return packet.toByteArray();
+        }
+
         private void sendPacket(int firstByte, byte[] body) throws IOException {
             synchronized (writeLock) {
                 OutputStream o = out;
                 if (o == null) throw new IOException("not connected");
-                ByteArrayOutputStream packet = new ByteArrayOutputStream();
-                packet.write(firstByte);
-                int len = body.length;
-                do {
-                    int digit = len % 128;
-                    len /= 128;
-                    if (len > 0) digit |= 0x80;
-                    packet.write(digit);
-                } while (len > 0);
-                packet.write(body);
-                o.write(packet.toByteArray());
+                o.write(encodePacket(firstByte, body));
                 o.flush();
             }
         }

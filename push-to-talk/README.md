@@ -3,21 +3,60 @@
 Internet walkie-talkie: hold the big button to talk, release to listen.
 Everyone connected to the same channel code hears each other.
 
-- Package: `com.mike.pushtotalk`, version 1.4 (versionCode 5)
+- Package: `com.mike.pushtotalk`, version 1.5 (versionCode 6)
 - minSdk 23 (Android 6.0), targetSdk 34
 - No account and no server of ours: audio goes through a public MQTT
-  broker (`broker.emqx.io:1883`, fallback `test.mosquitto.org:1883`)
-  using a minimal MQTT 3.1.1 client written in Java in this project.
+  broker (`broker.emqx.io:1883` or `test.mosquitto.org:1883`; each
+  party has a deterministic "home" broker derived from its code, see
+  below) using a minimal MQTT 3.1.1 client written in Java here.
 - Audio: microphone 16 kHz mono, half-duplex (you don't hear others
   while you hold the button).
 
-## Audio quality fix (new in 1.4) — everyone must update
+## Party joining fix (new in 1.5) — everyone must update
 
-Version 1.4 fixes choppy, unintelligible audio with a new wire format
-(protocol v2). **It cannot talk to version 1.3 or older: everyone in
-the party must install 1.4.** If someone is still on an old version,
-the status line says so and their audio is ignored (old versions
-likewise ignore 1.4 audio instead of playing garbage).
+Version 1.5 fixes the other person never appearing in the party after
+entering the party name and code. **Parties from older versions do
+not carry over: everyone must install 1.5, one person creates a
+fresh party and shares the new invite, and everyone else joins with
+it.**
+
+What was wrong and what changed:
+
+- The party name is now only a label on your own phone. The invite
+  code alone is the party key, and it is normalised: case, spaces,
+  hyphens and underscores in the code don't matter, so
+  `amber-anchor-12345`, `AMBER ANCHOR 12345` and `amberanchor12345`
+  are the same party. (Topics moved to a `mike-ptt/v2/` namespace,
+  hence the clean break.)
+- Joining accepts pasting the **whole shared invite** into the code
+  box, or just the code; the code is extracted automatically. A
+  party name typed into the code box is rejected with a plain-words
+  error instead of silently joining the wrong party.
+- Typing a new code while already connected no longer gets reverted
+  by a presence update (in 1.4 the fields were overwritten from the
+  connected party's state, so joining a different party while
+  connected could silently fail).
+- Each party has a deterministic **home broker** derived from its
+  code, so every phone converges on the same server. The other
+  broker is only a fallback, and a phone stuck on the fallback
+  probes for the home broker and migrates back when reachable. (In
+  1.4 each phone alternated brokers independently after a drop,
+  which could split one party across two brokers, invisible to
+  each other.) The status line shows the server, whether it is the
+  home or fallback server, a 6-character **party check**
+  fingerprint to compare between phones, members with last-seen
+  times, and presence sent/received counts.
+- Presence heartbeats every 5 seconds (was 10), members expire after
+  20 seconds of silence (was ~35), and joining sends a "hello" that
+  existing members answer immediately, so the member list fills
+  within a second or two instead of a heartbeat or two. Presence is
+  re-announced and the subscription renewed after any reconnect.
+
+## Audio quality fix (new in 1.4)
+
+Version 1.4 fixed choppy, unintelligible audio with a new wire format
+(protocol v2). If someone is still on an old version, the status line
+says so and their audio is ignored.
 
 What changed:
 
@@ -58,27 +97,35 @@ for sensitive conversations.
 
 ## Party chats
 
-A party is a named group channel: everyone who joins with the same
-party code hears whoever holds push-to-talk (half-duplex, one talker
-at a time). The app shows who is in the party (presence messages every
-10 seconds, members drop off after ~35 seconds of silence) and who is
-currently talking, by display name.
+A party is a group channel: everyone who joins with the same party
+code hears whoever holds push-to-talk (half-duplex, one talker at a
+time). The party name is only a label on your own phone — only the
+code has to match. The app shows who is in the party (presence
+heartbeats every 5 seconds, members drop off after ~20 seconds of
+silence, last-seen times shown) and who is currently talking, by
+display name.
 
 ### Create a party and invite people
 
 1. Enter your display name and a party name (e.g. "Night Crew").
-2. Tap **Create new party** — it generates a long party code, saves the
-   party on your phone, and connects you.
-3. Tap **Share party invite** and send the invite (party name + code)
-   to your people by text, Messenger, etc.
+2. Tap **Create new party (new code)** — it generates a long party
+   code, saves the party on your phone, and connects you. Note:
+   Create always makes a brand-new party; it is not how you join
+   someone else's.
+3. Tap **Share party invite** and send the invite to your people by
+   text, Messenger, etc. The invite includes the code and a
+   6-character party check.
 
 ### Join a party
 
-1. Enter your display name, the party name, and paste the exact party
-   code from the invite.
-2. Tap **Join party with this code** — it saves the party and connects.
-3. Check the status line says Connected and the member list shows the
-   others. Hold **Hold to talk**, speak, release to listen.
+1. Enter your display name.
+2. Paste the **whole invite** into the party code box (or just the
+   code — case, spaces and hyphens don't matter).
+3. Tap **Join with code above** — it saves the party and connects.
+4. Check the status says Connected, the member list shows the
+   others within a few seconds, and both phones show the same
+   party check and the same server. Hold **Hold to talk**, speak,
+   release to listen.
 
 ### Saved parties
 

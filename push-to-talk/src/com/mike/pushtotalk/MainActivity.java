@@ -66,7 +66,7 @@ import java.util.concurrent.TimeUnit;
 public class MainActivity extends Activity {
 
     private static final String HELP_EMAIL = "hutch2k@gmail.com";
-    private static final String APP_VERSION = "Push to Talk 1.4";
+    private static final String APP_VERSION = "Push to Talk 1.5";
     private static final int REQ_RECORD = 42;
     private static final int REQ_NOTIFICATIONS = 43;
     private static final int SAMPLE_RATE = 16000;
@@ -161,13 +161,20 @@ public class MainActivity extends Activity {
                     : "Run in background: OFF (tap to turn on)");
         }
         if (engine.isWantConnected()) {
-            if (!engine.getPartyName().isEmpty()
+            // Never overwrite a field the user is typing in: in 1.4 a
+            // presence update could revert a half-entered party code
+            // back to the connected party's code, so joining a
+            // different party while connected silently failed.
+            if (!partyNameField.hasFocus()
+                    && !engine.getPartyName().isEmpty()
                     && !engine.getPartyName().equals(partyNameField.getText().toString())) {
                 partyNameField.setText(engine.getPartyName());
             }
-            if (!engine.getPartyCode().isEmpty()
-                    && !engine.getPartyCode().equals(partyCodeField.getText().toString())) {
-                partyCodeField.setText(engine.getPartyCode());
+            if (!partyCodeField.hasFocus()
+                    && !engine.getPartyCode().isEmpty()
+                    && !PartyCode.format(engine.getPartyCode())
+                            .equals(partyCodeField.getText().toString())) {
+                partyCodeField.setText(PartyCode.format(engine.getPartyCode()));
             }
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
@@ -272,18 +279,25 @@ public class MainActivity extends Activity {
         root.addView(displayNameField);
 
         root.addView(label("Party", 18, true, Color.WHITE), matchWrap());
-        root.addView(label("Party name", 14, false, Color.rgb(190, 195, 215)), matchWrap());
+        root.addView(label("Party name (just a label on your phone - only the code has to match)", 14, false, Color.rgb(190, 195, 215)), matchWrap());
         partyNameField = field("e.g. Night Crew", prefs.getString("partyName", ""));
         root.addView(partyNameField);
-        root.addView(label("Party code (the password - share it only with your party)", 14, false, Color.rgb(190, 195, 215)), matchWrap());
-        String savedCode = prefs.getString("partyCode", "");
-        if (savedCode.isEmpty()) savedCode = generateCode();
-        partyCodeField = field("party code", savedCode);
+        root.addView(label("Party code (the key - paste the whole invite or just the code)", 14, false, Color.rgb(190, 195, 215)), matchWrap());
+        String savedCode = PartyCode.extract(prefs.getString("partyCode", ""));
+        if (!PartyCode.isValid(savedCode)) savedCode = PartyCode.normalize(generateCode());
+        partyCodeField = field("paste invite or party code here", PartyCode.format(savedCode));
+        // Multi-line so a whole pasted invite block fits; the code is
+        // extracted from it automatically.
+        partyCodeField.setSingleLine(false);
+        partyCodeField.setMaxLines(4);
+        partyCodeField.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         root.addView(partyCodeField);
 
-        Button createBtn = button("Create new party", 16);
+        Button createBtn = button("Create new party (new code)", 16);
         createBtn.setOnClickListener(v -> createParty());
-        Button joinBtn = button("Join party with this code", 16);
+        Button joinBtn = button("Join with code above", 16);
         joinBtn.setOnClickListener(v -> joinParty());
         root.addView(row(createBtn, joinBtn), matchWrap());
 
@@ -402,19 +416,28 @@ public class MainActivity extends Activity {
                 + "How to use\n"
                 + "1. Enter your display name (shown to the party).\n"
                 + "2. Allow microphone access when prompted, or tap \"Allow microphone\" near the bottom of the main screen.\n"
-                + "3. To start a party, enter a party name and tap \"Create new party\", then tap \"Share party invite\" to send the invite code to your people. "
-                + "To join someone else's party, enter the party name and paste the exact invite code, then tap \"Join party with this code\".\n"
-                + "4. Wait for the status line to say Connected, then hold the big \"Hold to talk\" button to talk and release it to listen. "
+                + "3. To start a party, enter a party name and tap \"Create new party (new code)\", then tap \"Share party invite\" and send the invite to your people. "
+                + "To join someone else's party, paste the whole invite (or just the code) into the party code box and tap \"Join with code above\". "
+                + "The party name is only a label on your own phone - it does not have to match. Only the code matters, and case, spaces and hyphens in the code don't matter either.\n"
+                + "4. Check the member list: the others should appear within a few seconds. Both phones should show the same \"party check\" (6 characters in the status) - "
+                + "if the checks differ, you are in different parties, so re-paste the invite. The status also shows which server you are on; everyone should end up on the same one.\n"
+                + "5. Hold the big \"Hold to talk\" button to talk and release it to listen. "
                 + "It is half-duplex, so you won't hear others while you are holding the button.\n"
-                + "5. To keep hearing the party with the app closed or the screen off, tap \"Run in background\" after connecting, "
+                + "6. To keep hearing the party with the app closed or the screen off, tap \"Run in background\" after connecting, "
                 + "while the app is still open. A notification stays visible while background mode is on: tap it to come back and talk, "
                 + "or use its Stop action to disconnect. Talking itself stays in the app. Background mode uses some battery, and some phones' "
                 + "battery savers may stop it - if that happens, use the Battery settings button and allow Push to Talk to run unrestricted.\n\n"
-                + "Important: everyone must update\n"
-                + "Version 1.4 uses a new, much clearer audio format (compressed voice with a jitter buffer, "
-                + "to fix choppy, unintelligible audio). It cannot talk to version 1.3 or older. "
-                + "Everyone in the party must install 1.4 - if someone is still on an old version, "
-                + "the status line will tell you and their audio will be ignored.\n\n"
+                + "Important: everyone must update to 1.5\n"
+                + "Version 1.5 fixes party joining (the code alone is the key, pasting the whole invite works, "
+                + "members appear within seconds) on top of 1.4's clearer audio. Parties from older versions "
+                + "do not carry over: everyone must install 1.5, then one person creates a fresh party and "
+                + "shares the new invite, and everyone else joins with it.\n\n"
+                + "Can't see each other in the party?\n"
+                + "Compare the party check and the server name in the status on both phones - both must match. "
+                + "Make sure both phones are on version 1.5, both say Connected, and the joiner pasted the "
+                + "invite into the code box and tapped \"Join with code above\" (not Create, which makes a "
+                + "brand-new party). Presence counts in the status show whether your phone is hearing the "
+                + "other phone at all.\n\n"
                 + "Privacy\n"
                 + "Treat the party code like a password: anyone who knows it can join and listen. Audio goes through a public internet relay and is not end-to-end encrypted, so don't use it for sensitive conversations.\n\n"
                 + "No audio?\n"
@@ -475,16 +498,6 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    private String sanitizeCode(String raw) {
-        if (raw == null) return "";
-        String s = raw.trim().toLowerCase(Locale.US).replaceAll("[^a-z0-9_-]+", "-");
-        s = s.replaceAll("-+", "-");
-        while (s.startsWith("-")) s = s.substring(1);
-        while (s.endsWith("-")) s = s.substring(0, s.length() - 1);
-        if (s.length() > 64) s = s.substring(0, 64);
-        return s;
-    }
-
     private String displayName() {
         String n = displayNameField == null ? "" : displayNameField.getText().toString().trim();
         if (n.isEmpty()) n = "Guest-" + engine.getSenderId().substring(0, 4);
@@ -493,16 +506,20 @@ public class MainActivity extends Activity {
     }
 
     private Party currentPartyFromFields(boolean requireCode) {
-        String code = sanitizeCode(partyCodeField.getText().toString());
-        if (requireCode && code.length() < 6) {
-            engine.setError("Party code is too short - tap Create new party for a long code, or paste the full code you were invited with.");
+        String rawCode = partyCodeField.getText().toString();
+        String code = PartyCode.extract(rawCode);
+        if (requireCode && !PartyCode.isValid(code)) {
+            engine.setError("That party code doesn't look right. Paste the whole invite, "
+                    + "or just the code from it, into the code box, then tap \"Join with code above\". "
+                    + "The party name alone can't join a party - the code is the key.");
             updateStatus();
             return null;
         }
         String name = partyNameField.getText().toString().trim();
-        if (name.isEmpty()) name = "Party " + (code.length() > 12 ? code.substring(0, 12) : code);
+        if (name.isEmpty()) name = PartyCode.extractInviteName(rawCode);
+        if (name.isEmpty()) name = "Party " + PartyCode.fingerprint(code);
         if (name.length() > 40) name = name.substring(0, 40);
-        partyCodeField.setText(code);
+        partyCodeField.setText(PartyCode.format(code));
         partyNameField.setText(name);
         return new Party(name, code);
     }
@@ -511,12 +528,16 @@ public class MainActivity extends Activity {
         String name = partyNameField.getText().toString().trim();
         if (name.isEmpty()) name = "My Party";
         partyNameField.setText(name);
-        partyCodeField.setText(generateCode());
+        // Create always makes a brand-new code. To join someone else's
+        // party, paste their invite and tap "Join with code above".
+        partyCodeField.setText(PartyCode.format(PartyCode.normalize(generateCode())));
         Party p = currentPartyFromFields(true);
         if (p == null) return;
         saveParty(p);
         persistCurrent(p);
-        engine.setError("Created party \"" + p.name + "\". Share the invite so others can join with the same code.");
+        engine.setError("Created party \"" + p.name + "\" (party check "
+                + PartyCode.fingerprint(p.code) + "). Tap \"Share party invite\" "
+                + "and send it to your people; they paste it into the code box and tap Join.");
         connectToParty(p);
     }
 
@@ -534,9 +555,13 @@ public class MainActivity extends Activity {
         saveParty(p);
         persistCurrent(p);
         String text = "Join my Push to Talk party \"" + p.name + "\"\n"
-                + "Party code: " + p.code + "\n\n"
-                + "Install the Push to Talk app, enter that party name and code, tap Join party / Connect, then hold the talk button to speak. "
-                + "Keep the code private - anyone with it can join and listen.";
+                + "Party code: " + PartyCode.format(p.code) + "\n"
+                + "Party check: " + PartyCode.fingerprint(p.code)
+                + " (both phones should show this)\n\n"
+                + "Open Push to Talk 1.5, paste this whole invite into the party code box "
+                + "(or just the code), tap \"Join with code above\", wait for Connected, "
+                + "then hold the talk button to speak. The party name is just a label - "
+                + "only the code has to match. Keep the code private - anyone with it can join and listen.";
         Intent intent = new Intent(Intent.ACTION_SEND);
         intent.setType("text/plain");
         intent.putExtra(Intent.EXTRA_SUBJECT, "Push to Talk party invite: " + p.name);
@@ -550,7 +575,15 @@ public class MainActivity extends Activity {
             JSONArray arr = new JSONArray(prefs.getString("parties", "[]"));
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.getJSONObject(i);
-                savedParties.add(new Party(o.optString("name"), o.optString("code")));
+                // Normalise codes saved by older versions and drop
+                // duplicates that only differed by case/hyphens.
+                String code = PartyCode.extract(o.optString("code"));
+                if (!PartyCode.isValid(code)) continue;
+                boolean duplicate = false;
+                for (Party existing : savedParties) {
+                    if (existing.code.equals(code)) { duplicate = true; break; }
+                }
+                if (!duplicate) savedParties.add(new Party(o.optString("name"), code));
             }
         } catch (Exception ignored) {}
     }
@@ -598,7 +631,9 @@ public class MainActivity extends Activity {
         if (savedParties.isEmpty()) {
             partyAdapter.add("(no saved parties yet)");
         } else {
-            for (Party p : savedParties) partyAdapter.add(p.name + "  [" + p.code + "]");
+            for (Party p : savedParties) {
+                partyAdapter.add(p.name + "  [check " + PartyCode.fingerprint(p.code) + "]");
+            }
         }
         partyAdapter.notifyDataSetChanged();
     }
@@ -628,7 +663,7 @@ public class MainActivity extends Activity {
             return;
         }
         partyNameField.setText(p.name);
-        partyCodeField.setText(p.code);
+        partyCodeField.setText(PartyCode.format(p.code));
         persistCurrent(p);
         connectToParty(p);
     }
@@ -979,10 +1014,23 @@ public class MainActivity extends Activity {
 
     private void updateParticipantsLabel() {
         if (participantsLabel == null || engine == null) return;
-        List<String> names = engine.participantNames();
+        List<String> details = engine.participantDetails();
         String party = engine.getPartyName().isEmpty() ? "party" : "\"" + engine.getPartyName() + "\"";
-        participantsLabel.setText("In " + party + " (" + names.size() + "): " + String.join(", ", names)
-                + (engine.isConnected() ? "" : "\n(connect to see who else is here)"));
+        StringBuilder sb = new StringBuilder();
+        sb.append("In ").append(party).append(" (").append(details.size()).append(")");
+        if (!engine.getPartyFingerprint().isEmpty()) {
+            sb.append(" - party check ").append(engine.getPartyFingerprint());
+        }
+        sb.append(":");
+        for (String line : details) sb.append("\n\u2022 ").append(line);
+        if (!engine.isConnected()) {
+            sb.append("\n(connect to see who else is here)");
+        } else if (details.size() == 1) {
+            sb.append("\nNobody else seen yet. The other phone should show the same "
+                    + "party check and the same server (below), be on version 1.5, "
+                    + "and say Connected.");
+        }
+        participantsLabel.setText(sb.toString());
     }
 
     private void updateStatus() {
@@ -992,12 +1040,34 @@ public class MainActivity extends Activity {
         if (engine.isConnected()) sb.append("Connected");
         else if (engine.isWantConnected()) sb.append("Connecting / reconnecting...");
         else sb.append("Not connected");
-        if (!engine.getConnectedBroker().isEmpty()) sb.append(" via ").append(engine.getConnectedBroker()).append(":").append(PttEngine.BROKER_PORT);
+        if (!engine.getConnectedBroker().isEmpty()) {
+            sb.append(" via ").append(engine.getConnectedBroker()).append(":").append(PttEngine.BROKER_PORT);
+            if (!engine.getHomeBroker().isEmpty()) {
+                sb.append(engine.isOnHomeBroker()
+                        ? " (this party's home server)"
+                        : " (FALLBACK server - home is " + engine.getHomeBroker()
+                                + "; will move back when reachable)");
+            }
+        } else if (!engine.getHomeBroker().isEmpty() && engine.isWantConnected()) {
+            sb.append(" (this party's home server: ").append(engine.getHomeBroker()).append(")");
+        }
         sb.append("\nParty: ");
         if (!engine.getPartyName().isEmpty()) sb.append("\"").append(engine.getPartyName()).append("\"");
         else sb.append("(none selected)");
-        if (!engine.getPartyCode().isEmpty()) sb.append("  code: ").append(engine.getPartyCode());
+        if (!engine.getPartyFingerprint().isEmpty()) {
+            sb.append("  party check: ").append(engine.getPartyFingerprint())
+                    .append(" (compare on both phones)");
+        }
         sb.append("\nMembers seen: ").append(engine.participantCount());
+        sb.append("\nPresence: sent ").append(engine.getPresenceTxCount())
+                .append(", received ").append(engine.getPresenceRxCount());
+        if (engine.getLastPresenceRxMs() > 0) {
+            sb.append(" (last ").append(Math.max(0,
+                    (System.currentTimeMillis() - engine.getLastPresenceRxMs()) / 1000))
+                    .append("s ago)");
+        } else if (engine.isConnected()) {
+            sb.append(" (none received yet - nobody else seen on this party/server)");
+        }
         sb.append("\nYou: ").append(displayName()).append("  id: ").append(engine.getSenderId());
         sb.append("\nMic: ").append(hasMicPermission() ? "permission granted" : "permission NOT granted")
                 .append(engine.isTransmitting() ? ", TRANSMITTING" : "");
